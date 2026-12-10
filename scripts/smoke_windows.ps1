@@ -1,0 +1,198 @@
+<#
+.SYNOPSIS
+  Smoke test of a packaged (PyInstaller onedir) Windows bundle. CI and your machine run this same script.
+
+.DESCRIPTION
+  ASCII-only on purpose: Windows PowerShell 5.1 reads a script without a BOM using the system ANSI code
+  page, so any non-ASCII byte here can break parsing. The explanation lives in the windows-release skill.
+
+  Stage Version: run "<exe> --health-check" and compare its output with "<slug> <ExpectedVersion>".
+  Stage Server : start the exe on a random free port with a throw-away data directory, wait for the health
+                 endpoint, compare its version, then CREATE an item and READ IT BACK.
+                 The health endpoint swallows database errors and still says "ok", so only the
+                 create-and-read-back step can catch a bundle whose migrations never ran.
+  Stage All    : Version, then Server (default).
+
+  Exit codes (the message always starts with a tag that names the failing part):
+    0   ok
+    2   [SMOKE-USAGE]    bad arguments, or the exe was not found
+    10  [SMOKE-VERSION]  --health-check exited with a non-zero code
+    11  [SMOKE-VERSION]  version mismatch (health-check output or health endpoint)
+    12  [SMOKE-START]    the server exited early or never became healthy
+    13  [SMOKE-DATA]     creating an item or reading it back failed
+    20  [SMOKE-ERROR]    unexpected error in this script
+
+.PARAMETER ExePath
+  Path of the packaged executable.
+.PARAMETER ExpectedVersion
+  The version that must be reported (without the leading v).
+.PARAMETER Stage
+  All (default), Version or Server.
+.PARAMETER StartupTimeoutSeconds
+  How long the server may take to become healthy.
+#>
+[CmdletBinding()]
+param(
+    [string]$ExePath = "",
+    [string]$ExpectedVersion = "",
+    [ValidateSet("All", "Version", "Server")][string]$Stage = "All",
+    [int]$StartupTimeoutSeconds = 30
+)
+
+$ErrorActionPreference = "Stop"
+
+# Rendered at generation time. Both values are ASCII by construction (slug and env prefix formats).
+$AppSlug = 'personalkb'
+$EnvPrefix = 'PKB_'
+$ApiBase = "/api/v1"
+
+function New-SmokeError([int]$Code, [string]$Message) {
+    $ex = New-Object System.Exception($Message)
+    $ex.Data["ExitCode"] = $Code
+    return $ex
+}
+
+function Get-FreePort {
+    $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $port = $listener.LocalEndpoint.Port
+    $listener.Stop()
+    return $port
+}
+
+function Set-ProcessEnv([string]$Name, [string]$Value) {
+    [Environment]::SetEnvironmentVariable($Name, $Value, "Process")
+}
+
+function Test-PackagedVersion([string]$Exe, [string]$Version) {
+    $output = & $Exe --health-check
+    if ($LASTEXITCODE -ne 0) {
+        throw (New-SmokeError 10 "[SMOKE-VERSION] --health-check exited with code $LASTEXITCODE")
+    }
+    $actual = ($output | Out-String).Trim()
+    $expected = "$AppSlug $Version"
+    if ($actual -ne $expected) {
+        throw (New-SmokeError 11 "[SMOKE-VERSION] health-check printed '$actual', expected '$expected'")
+    }
+    Write-Host "[SMOKE-VERSION] ok: $actual"
+}
+
+function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSeconds) {
+    $bundleDir = Split-Path -Parent (Resolve-Path -LiteralPath $Exe).Path
+    $dataDir = Join-Path ([System.IO.Path]::GetTempPath()) ("smoke-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+    $port = Get-FreePort
+    $logOut = Join-Path $dataDir "stdout.log"
+    $logErr = Join-Path $dataDir "stderr.log"
+    $names = @(($EnvPrefix + "PORT"), ($EnvPrefix + "DATA_DIR"), ($EnvPrefix + "NO_BROWSER"), ($EnvPrefix + "MODE"), ($EnvPrefix + "HOST"))
+    $saved = @{}
+    foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
+    $process = $null
+    try {
+        # The runner has no user at the console: no browser, and a throw-away data directory so
+        # nothing is written next to the exe and repeated runs never see each other's data.
+        Set-ProcessEnv ($EnvPrefix + "PORT") ([string]$port)
+        Set-ProcessEnv ($EnvPrefix + "DATA_DIR") $dataDir
+        Set-ProcessEnv ($EnvPrefix + "NO_BROWSER") "1"
+        Set-ProcessEnv ($EnvPrefix + "MODE") ""
+        Set-ProcessEnv ($EnvPrefix + "HOST") ""
+        $base = "http://127.0.0.1:" + $port
+        $process = Start-Process -FilePath $Exe -WorkingDirectory $bundleDir -PassThru -NoNewWindow `
+            -RedirectStandardOutput $logOut -RedirectStandardError $logErr
+
+        $timer = [System.Diagnostics.Stopwatch]::StartNew()
+        $healthy = $null
+        while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+            if ($process.HasExited) {
+                throw (New-SmokeError 12 ("[SMOKE-START] the server exited early with code " + $process.ExitCode + ". stderr: " + (Get-Content -LiteralPath $logErr -Raw -ErrorAction SilentlyContinue)))
+            }
+            try {
+                $healthy = Invoke-RestMethod -Uri ($base + $ApiBase + "/health") -TimeoutSec 2
+            } catch {
+                $healthy = $null
+            }
+            if ($healthy -and $healthy.status -eq "ok") { break }
+            $healthy = $null
+            Start-Sleep -Seconds 1
+        }
+        if (-not $healthy) {
+            throw (New-SmokeError 12 "[SMOKE-START] the health endpoint did not answer ok within $TimeoutSeconds seconds")
+        }
+        if ($healthy.version -ne $Version) {
+            throw (New-SmokeError 11 ("[SMOKE-VERSION] health endpoint reports '" + $healthy.version + "', expected '" + $Version + "'"))
+        }
+        Write-Host "[SMOKE-START] ok: healthy on port $port, version $($healthy.version)"
+
+        # The health endpoint answers ok even when the database is unusable. Create, then read back.
+        # NOTE: the trailing slash of the collection URL must stay: the packaged app mounts the SPA at /,
+        # and a URL without the slash is taken by the static files before any redirect can happen.
+        $body = @{ name = "smoke-test-item" } | ConvertTo-Json -Compress
+        try {
+            $created = Invoke-RestMethod -Uri ($base + $ApiBase + "/items/") -Method Post -ContentType "application/json" -Body $body -TimeoutSec 10
+        } catch {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] creating an item failed (is the database migrated in this bundle?): " + $_.Exception.Message))
+        }
+        if ($null -eq $created -or $null -eq $created.id) {
+            throw (New-SmokeError 13 "[SMOKE-DATA] the create response has no id")
+        }
+        try {
+            $fetched = Invoke-RestMethod -Uri ($base + $ApiBase + "/items/" + $created.id) -TimeoutSec 10
+            $listed = @(Invoke-RestMethod -Uri ($base + $ApiBase + "/items/") -TimeoutSec 10)
+        } catch {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] reading the item back failed: " + $_.Exception.Message))
+        }
+        if ($fetched.name -ne "smoke-test-item") {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] read-back returned name '" + $fetched.name + "'"))
+        }
+        if (-not (@($listed | ForEach-Object { $_.id }) -contains $created.id)) {
+            throw (New-SmokeError 13 "[SMOKE-DATA] the created item is missing from the list")
+        }
+        Write-Host ("[SMOKE-DATA] ok: item " + $created.id + " created and read back")
+    }
+    finally {
+        if ($null -ne $process -and -not $process.HasExited) {
+            Stop-Process -Id $process.Id -Force
+            $process.WaitForExit()
+        }
+        foreach ($n in $names) { Set-ProcessEnv $n $saved[$n] }
+        try { Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction Stop } catch { }
+    }
+}
+
+function Invoke-Smoke {
+    if ($ExePath -eq "" -or $ExpectedVersion -eq "") {
+        throw (New-SmokeError 2 "[SMOKE-USAGE] -ExePath and -ExpectedVersion are required")
+    }
+    if (-not (Test-Path -LiteralPath $ExePath)) {
+        throw (New-SmokeError 2 "[SMOKE-USAGE] executable not found: $ExePath")
+    }
+    $exe = (Resolve-Path -LiteralPath $ExePath).Path
+    # The Version stage only imports the app and prints; it writes nothing. The Server stage gets a
+    # throw-away data directory of its own.
+    if ($Stage -eq "All" -or $Stage -eq "Version") { Test-PackagedVersion $exe $ExpectedVersion }
+    if ($Stage -eq "All" -or $Stage -eq "Server") { Test-PackagedServer $exe $ExpectedVersion $StartupTimeoutSeconds }
+    return 0
+}
+
+function Invoke-SmokeMain {
+    $code = 20
+    try {
+        $result = @(Invoke-Smoke)
+        $code = [int]$result[$result.Count - 1]
+    } catch {
+        $code = 20
+        $message = $_.Exception.Message
+        if ($_.Exception.Data.Contains("ExitCode")) {
+            $code = [int]$_.Exception.Data["ExitCode"]
+        } else {
+            $message = "[SMOKE-ERROR] " + $message
+        }
+        Write-Host $message
+    }
+    return [int]$code
+}
+
+# Dot-sourcing (". smoke_windows.ps1") only defines the functions above and runs nothing.
+if ($MyInvocation.InvocationName -ne '.') {
+    exit (Invoke-SmokeMain)
+}

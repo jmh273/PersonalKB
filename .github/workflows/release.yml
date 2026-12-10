@@ -1,0 +1,170 @@
+# 發版:推送 v* tag 觸發。產出 Windows zip(有 NAS 功能時再加一個容器映像),全部通過冒煙與附檔驗證才建立 GitHub Release。
+# 手動觸發只能帶 dry_run=true:走完整條流程並列出將上傳的檔案,但不建立 Release。
+#
+# job 依賴:version -> windows -> publish;啟用 NAS 功能時 version -> image -> publish。
+# 🔴 閘門盡量抽成腳本檔(scripts/smoke_windows.ps1、scripts/verify_release_assets.ps1),本機與 CI 跑同一支;
+#    每一道閘門都要有「會紅」的證據,只看過綠燈不算。
+# action 與 Node / Python 的釘選值是撰寫當時的觀察值,使用前自己查最新;
+# 很快就失敗時,先查是不是外部 action 的浮動版號被上游撤掉,再找自己的程式。
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "dry run: build and verify only, never create a Release (manual runs MUST keep this true)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  # 最先、最便宜的 job:不合規的觸發在這裡就擋下,不必先跑完 Windows 建置才知道。
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      # 發佈的唯一入口是推送的 tag:手動觸發而 dry_run 為假 MUST 明確失敗。
+      - name: Refuse a manual run that is not a dry run
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run != true
+        run: |
+          echo "Manual runs can only be dry runs. Publish by pushing a v<MAJOR>.<MINOR>.<PATCH> tag."
+          exit 1
+
+      - name: Resolve release tag and version
+        id: v
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -eu
+          if [ "${REF_TYPE}" = "tag" ]; then
+            TAG="${REF_NAME}"
+            # 版號的單一來源是 tag,所以 tag 本身要長得像版號:打錯(例如少一段)的 tag 在這裡就擋下。
+            if ! printf '%s' "${TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+              echo "Tag '${TAG}' is not a version tag (expected v<MAJOR>.<MINOR>.<PATCH>, optionally with a -suffix)."
+              exit 1
+            fi
+          else
+            # dry_run 沒有 tag:用一個不可能與真實版號相同的 CI 版號(單調遞增的 run 編號)。
+            DRY_VERSION="0.0.0-ci.${RUN_NUMBER}"
+            TAG="v${DRY_VERSION}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "Release tag: ${TAG}"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v9.0.0
+
+      - name: Install backend dependencies
+        run: uv sync --directory backend --locked --all-groups
+
+      - name: Build Windows bundle
+        shell: cmd
+        env:
+          VERSION: ${{ needs.version.outputs.tag }}
+        run: scripts\build.bat
+
+      # 版本段:在「建好的執行檔」上跑 --health-check,輸出的版號 MUST 等於 tag(去掉開頭的 v)。
+      - name: Verify packaged version
+        shell: pwsh
+        run: |
+          $version = "${{ needs.version.outputs.tag }}".TrimStart("v")
+          & ".\scripts\smoke_windows.ps1" -ExePath ".\dist\PersonalKB\PersonalKB.exe" -ExpectedVersion $version -Stage Version
+          if ($LASTEXITCODE -ne 0) {
+            throw "Packaged version check failed with exit code $LASTEXITCODE"
+          }
+
+      # 啟動 + 建立資料再讀回:健康檢查端點會吞資料庫例外仍回 ok,所以光看它抓不到「打包版沒跑 migration」。
+      # 腳本以不同的退出碼指名是哪一段紅(啟動 / 版本 / 建立再讀回)。
+      - name: Smoke test packaged server
+        shell: pwsh
+        run: |
+          $version = "${{ needs.version.outputs.tag }}".TrimStart("v")
+          & ".\scripts\smoke_windows.ps1" -ExePath ".\dist\PersonalKB\PersonalKB.exe" -ExpectedVersion $version -Stage Server
+          if ($LASTEXITCODE -ne 0) {
+            throw "Packaged server smoke test failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Upload Windows zip artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-zip
+          path: dist/PersonalKB-*-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+
+  publish:
+    # 依賴清單寫成每項一行:可選功能的標記以行為單位,流式清單無法只移除一項。
+    needs:
+      - version
+      - windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # pattern 刻意寬鬆:下一步的附檔驗證會逐一比對「檔名與數量」,多餘的檔進不了 Release。
+      - name: Download release assets
+        uses: actions/download-artifact@v8
+        with:
+          pattern: "*"
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify release assets (names, count, SHA-256)
+        shell: pwsh
+        run: |
+          $version = "${{ needs.version.outputs.tag }}".TrimStart("v")
+          $verifyArgs = @{ Dir = "release-assets"; Version = $version }
+          & ".\scripts\verify_release_assets.ps1" @verifyArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "Release asset verification failed with exit code $LASTEXITCODE"
+          }
+
+      # dry_run 不會走到這一步:只有推送的 tag 才建立 Release。建立失敗 MUST 讓發版失敗。
+      - name: Create GitHub Release with the verified assets
+        if: github.event_name == 'push'
+        shell: pwsh
+        run: |
+          $tag = "${{ needs.version.outputs.tag }}"
+          $paths = @(Get-ChildItem -Path "release-assets" -File | Sort-Object Name | ForEach-Object { $_.FullName })
+          gh release create $tag @paths --verify-tag --title $tag --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }

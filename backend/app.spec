@@ -1,0 +1,58 @@
+# -*- mode: python ; coding: utf-8 -*-
+# PyInstaller onedir 設定。這份檔案在 backend/ 底下執行(build.bat 先 pushd backend)。
+# 🔴 打包版專屬的失敗形態都藏在這裡:開發模式與單元測試完全正常,只有建好的執行檔壞掉。
+#    驗證 MUST 在建好的執行檔上做(scripts/smoke_windows.ps1),不是在原始碼模式。
+
+from PyInstaller.utils.hooks import collect_submodules
+
+analysis = Analysis(
+    ["__main__.py"],
+    pathex=["."],
+    binaries=[],
+    datas=[
+        ("static", "static"),
+        ("_version.txt", "."),
+        # 打包版啟動時要自己跑 alembic upgrade head,migration 腳本需以檔案形式存在。
+        ("alembic", "alembic"),
+        ("alembic.ini", "."),
+    ],
+    # collect_submodules("app") 是「結構性的網」,不是為了某一個模組:
+    # PyInstaller 只做靜態分析,任何「執行期才決定模組名」的載入方式都看不見
+    # (importlib.import_module("字串")、uvicorn.run("app.main:app") 的字串)。
+    # 把整個 app 套件收進來,讓這一整類缺陷不可能再發生,而不是每次事後補一個名字進 hiddenimports。
+    # 加了有原生庫的套件(影像、加密、資料庫驅動)時,另外用 collect_dynamic_libs 收它的 .dll,
+    # 並加一個在打包版上執行的自測旗標。
+    hiddenimports=["app.main", "aiosqlite"]
+    + collect_submodules("app")
+    + collect_submodules("alembic")
+    + collect_submodules("uvicorn"),
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[],
+    noarchive=False,
+)
+pyz = PYZ(analysis.pure)
+
+executable = EXE(
+    pyz,
+    analysis.scripts,
+    [],
+    exclude_binaries=True,
+    name="PersonalKB",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    console=True,
+)
+
+coll = COLLECT(
+    executable,
+    analysis.binaries,
+    analysis.datas,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    name="PersonalKB",
+)
