@@ -21,6 +21,8 @@ backend/*.db-wal
 backend/*.db-shm
 backend/*.db.bak*
 backend/.env
+# 開發模式的預設知識庫位置(匯入的錄音,可能很大且屬於使用者資料)
+backend/KnowledgeBase/
 __pycache__/
 .venv/
 .mypy_cache/

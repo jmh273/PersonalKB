@@ -1,0 +1,190 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../../src/services/api', () => ({
+  listCategories: vi.fn(),
+  listItems: vi.fn(),
+  createCategory: vi.fn(),
+  updateItemFromSource: vi.fn(),
+  scanSource: vi.fn(),
+  importGroups: vi.fn(),
+}))
+
+import * as api from '../../src/services/api'
+import type { ScanResult, SourceGroup } from '../../src/services/api'
+import ImportView from '../../src/views/ImportView.vue'
+
+const m = vi.mocked(api)
+
+function group(prefix: string, over: Partial<SourceGroup> = {}): SourceGroup {
+  return { prefix, status: 'new', reason: null, item_id: null, has_srt: true, ...over }
+}
+
+function scanOf(groups: SourceGroup[], preselect: string | null = null): ScanResult {
+  return { source_dir: 'D:\\錄音\\會議', preselect, groups }
+}
+
+async function mountView(scan?: ScanResult) {
+  m.listCategories.mockResolvedValue([
+    { id: 1, name: '會議', item_count: 0 },
+    { id: 2, name: '講座', item_count: 0 },
+  ])
+  m.listItems.mockResolvedValue([])
+  if (scan) m.scanSource.mockResolvedValue(scan)
+  const wrapper = mount(ImportView, { global: { plugins: [createPinia()] } })
+  await flushPromises()
+  return wrapper
+}
+
+async function read(wrapper: Awaited<ReturnType<typeof mountView>>, path = 'D:\\錄音\\會議') {
+  await wrapper.get('[data-testid="path-input"]').setValue(path)
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  localStorage.clear()
+})
+
+describe('ImportView 讀取', () => {
+  it('路徑框預填 prefs 的上次路徑', async () => {
+    localStorage.setItem('pkb.lastSourcePath', 'E:\\上次')
+    const w = await mountView()
+    expect((w.get('[data-testid="path-input"]').element as HTMLInputElement).value).toBe('E:\\上次')
+  })
+
+  it('讀取成功才寫回 prefs;失敗不寫並顯示 detail 原句', async () => {
+    const w = await mountView(scanOf([group('週會')]))
+    await read(w, 'D:\\新路徑')
+    expect(localStorage.getItem('pkb.lastSourcePath')).toBe('D:\\新路徑')
+
+    m.scanSource.mockRejectedValue(new Error('路徑不存在:D:\\壞'))
+    await read(w, 'D:\\壞')
+    expect(localStorage.getItem('pkb.lastSourcePath')).toBe('D:\\新路徑')
+    expect(w.get('[data-testid="error"]').text()).toBe('路徑不存在:D:\\壞')
+    expect(w.find('[data-testid="group-週會"]').exists()).toBe(false)
+  })
+
+  it('以輸入的路徑呼叫 scanSource', async () => {
+    const w = await mountView(scanOf([]))
+    await read(w, '"D:\\a"')
+    expect(m.scanSource).toHaveBeenCalledWith('"D:\\a"')
+  })
+})
+
+describe('ImportView 組清單', () => {
+  it('new 可勾;imported 顯示「已匯入」且停用;unavailable 顯示原因且停用', async () => {
+    const w = await mountView(
+      scanOf([
+        group('甲'),
+        group('乙', { status: 'imported', item_id: 3 }),
+        group('丙', { status: 'unavailable', reason: '沒有 MP3' }),
+      ]),
+    )
+    await read(w)
+    const check = (p: string) => w.get(`[data-testid="group-${p}"] [data-testid="group-check"]`)
+    expect(check('甲').attributes('disabled')).toBeUndefined()
+    expect(check('乙').attributes('disabled')).toBeDefined()
+    expect(check('丙').attributes('disabled')).toBeDefined()
+    expect(w.get('[data-testid="group-乙"] [data-testid="status"]').text()).toBe('已匯入')
+    expect(w.get('[data-testid="group-丙"] [data-testid="status"]').text()).toBe('沒有 MP3')
+    expect(w.find('[data-testid="group-甲"] [data-testid="status"]').exists()).toBe(false)
+  })
+
+  it('preselect 預先勾選那一組,其他不勾', async () => {
+    const w = await mountView(scanOf([group('甲'), group('乙')], '乙'))
+    await read(w)
+    const checked = (p: string) =>
+      (w.get(`[data-testid="group-${p}"] [data-testid="group-check"]`).element as HTMLInputElement).checked
+    expect(checked('乙')).toBe(true)
+    expect(checked('甲')).toBe(false)
+  })
+
+  it('source_updated 顯示「來源已更新」與更新;取消不呼叫、確認呼叫後重新讀取', async () => {
+    const updated = group('甲', { status: 'source_updated', item_id: 9 })
+    const w = await mountView(scanOf([updated]))
+    await read(w)
+    expect(w.get('[data-testid="status"]').text()).toBe('來源已更新')
+    await w.get('[data-testid="group-update"]').trigger('click')
+    await w.get('[data-testid="confirm-cancel"]').trigger('click')
+    await flushPromises()
+    expect(m.updateItemFromSource).not.toHaveBeenCalled()
+
+    m.updateItemFromSource.mockResolvedValue({} as never)
+    m.scanSource.mockResolvedValue(scanOf([group('甲', { status: 'imported', item_id: 9 })]))
+    await w.get('[data-testid="group-update"]').trigger('click')
+    await w.get('[data-testid="confirm-ok"]').trigger('click')
+    await flushPromises()
+    expect(m.updateItemFromSource).toHaveBeenCalledTimes(1)
+    expect(m.updateItemFromSource).toHaveBeenCalledWith(9)
+    expect(w.get('[data-testid="status"]').text()).toBe('已匯入')
+  })
+})
+
+describe('ImportView 匯入', () => {
+  it('沒選分類按匯入 → 不呼叫 service 並提示選分類', async () => {
+    const w = await mountView(scanOf([group('甲')], '甲'))
+    await read(w)
+    await w.get('[data-testid="import-btn"]').trigger('click')
+    await flushPromises()
+    expect(m.importGroups).not.toHaveBeenCalled()
+    expect(w.get('[data-testid="hint"]').text()).toBe('請選擇分類')
+  })
+
+  it('選了分類 → 以勾選的前綴與分類呼叫 importGroups,逐組顯示失敗原因', async () => {
+    const w = await mountView(scanOf([group('甲'), group('乙'), group('丙')]))
+    await read(w)
+    for (const p of ['甲', '乙']) {
+      await w.get(`[data-testid="group-${p}"] [data-testid="group-check"]`).setValue(true)
+    }
+    await w.get('[data-testid="category-select"]').setValue('2')
+    m.importGroups.mockResolvedValue([
+      { prefix: '甲', item_id: 1, title: '甲', error: null },
+      { prefix: '乙', item_id: null, title: null, error: '複製失敗:乙.audio.mp3 使用中' },
+    ])
+    await w.get('[data-testid="import-btn"]').trigger('click')
+    await flushPromises()
+    expect(m.importGroups).toHaveBeenCalledWith('D:\\錄音\\會議', ['甲', '乙'], 2)
+    expect(w.get('[data-testid="result-乙"] [data-testid="result-error"]').text()).toBe(
+      '複製失敗:乙.audio.mp3 使用中',
+    )
+    expect(w.find('[data-testid="result-甲"] [data-testid="result-error"]').exists()).toBe(false)
+  })
+
+  it('成功但標題被加了序號 → 結果區顯示實際標題;標題與前綴相同則不重複顯示', async () => {
+    const w = await mountView(scanOf([group('週會'), group('甲')]))
+    await read(w)
+    for (const p of ['週會', '甲']) {
+      await w.get(`[data-testid="group-${p}"] [data-testid="group-check"]`).setValue(true)
+    }
+    await w.get('[data-testid="category-select"]').setValue('1')
+    m.importGroups.mockResolvedValue([
+      { prefix: '週會', item_id: 1, title: '週會 (2)', error: null },
+      { prefix: '甲', item_id: 2, title: '甲', error: null },
+    ])
+    await w.get('[data-testid="import-btn"]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="result-週會"] [data-testid="result-title"]').text()).toBe('週會 (2)')
+    expect(w.find('[data-testid="result-甲"] [data-testid="result-title"]').exists()).toBe(false)
+  })
+
+  it('輸入新分類 → 先建立再以新分類匯入', async () => {
+    const w = await mountView(scanOf([group('甲')], '甲'))
+    await read(w)
+    m.createCategory.mockResolvedValue({ id: 5, name: '新', item_count: 0 })
+    m.importGroups.mockResolvedValue([{ prefix: '甲', item_id: 1, title: '甲', error: null }])
+    await w.get('[data-testid="new-category"]').setValue('新')
+    await w.get('[data-testid="import-btn"]').trigger('click')
+    await flushPromises()
+    expect(m.createCategory).toHaveBeenCalledWith('新')
+    expect(m.importGroups).toHaveBeenCalledWith('D:\\錄音\\會議', ['甲'], 5)
+  })
+
+  it('沒有勾選任何組 → 匯入鈕停用', async () => {
+    const w = await mountView(scanOf([group('甲')]))
+    await read(w)
+    expect(w.get('[data-testid="import-btn"]').attributes('disabled')).toBeDefined()
+  })
+})

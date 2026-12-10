@@ -1,0 +1,176 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory } from 'vue-router'
+
+vi.mock('../../src/services/api', () => ({
+  listCategories: vi.fn(),
+  listItems: vi.fn(),
+  createCategory: vi.fn(),
+  renameCategory: vi.fn(),
+  deleteCategory: vi.fn(),
+  moveItem: vi.fn(),
+  deleteItem: vi.fn(),
+  updateItemFromSource: vi.fn(),
+}))
+
+import * as api from '../../src/services/api'
+import type { Item } from '../../src/services/api'
+import { createAppRouter } from '../../src/router'
+import LibraryView from '../../src/views/LibraryView.vue'
+
+const m = vi.mocked(api)
+
+function item(over: Partial<Item> & { id: number }): Item {
+  return {
+    kind: 'recording',
+    category_id: 1,
+    title: `項目${over.id}`,
+    recorded_at: '2026-11-30T14:05:09',
+    duration_s: 2530.5,
+    timed: true,
+    source_changed: false,
+    ...over,
+  }
+}
+
+async function mountView(items: Item[], url = '/') {
+  m.listCategories.mockResolvedValue([
+    { id: 1, name: '會議', item_count: items.length },
+    { id: 2, name: '講座', item_count: 0 },
+  ])
+  m.listItems.mockResolvedValue(items)
+  const router = createAppRouter(createMemoryHistory())
+  await router.push(url)
+  await router.isReady()
+  const wrapper = mount(LibraryView, { global: { plugins: [createPinia(), router] } })
+  await flushPromises()
+  return { wrapper, router }
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+})
+
+describe('LibraryView 標記的條件', () => {
+  it('完整項目:標題、日期、長度;沒有任何標記', async () => {
+    const { wrapper } = await mountView([item({ id: 1, title: '週會' })])
+    expect(wrapper.get('[data-testid="item-title"]').text()).toBe('週會')
+    expect(wrapper.get('[data-testid="item-date"]').text()).toBe('2026-11-30')
+    expect(wrapper.get('[data-testid="item-duration"]').text()).toBe('42:10')
+    expect(wrapper.find('[data-testid="tag-untimed"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="tag-source-changed"]').exists()).toBe(false)
+  })
+
+  it('duration_s 為 null → 沒有長度元素', async () => {
+    const { wrapper } = await mountView([item({ id: 1, duration_s: null })])
+    expect(wrapper.find('[data-testid="item-duration"]').exists()).toBe(false)
+  })
+
+  it('recorded_at 為 null → 沒有日期元素', async () => {
+    const { wrapper } = await mountView([item({ id: 1, recorded_at: null })])
+    expect(wrapper.find('[data-testid="item-date"]').exists()).toBe(false)
+  })
+
+  it('timed=false → 顯示「沒有時間對應」', async () => {
+    const { wrapper } = await mountView([item({ id: 1, timed: false })])
+    expect(wrapper.get('[data-testid="tag-untimed"]').text()).toBe('沒有時間對應')
+  })
+
+  it('source_changed=true → 顯示「來源已更新」與選單裡的「更新」;false 時兩者都沒有', async () => {
+    const { wrapper } = await mountView([
+      item({ id: 1, source_changed: true }),
+      item({ id: 2, source_changed: false }),
+    ])
+    expect(wrapper.get('[data-testid="item-1"] [data-testid="tag-source-changed"]').text()).toBe('來源已更新')
+    expect(wrapper.find('[data-testid="item-2"] [data-testid="tag-source-changed"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="item-menu-1"]').trigger('click')
+    expect(wrapper.find('[data-testid="item-update-1"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="item-menu-2"]').trigger('click')
+    expect(wrapper.find('[data-testid="item-update-2"]').exists()).toBe(false)
+  })
+
+  it('標題連到播放頁;匯入錄音按鈕連到 /import', async () => {
+    const { wrapper } = await mountView([item({ id: 7 })])
+    expect(wrapper.get('[data-testid="item-title"]').attributes('href')).toBe('/items/7/play')
+    expect(wrapper.get('[data-testid="import-link"]').attributes('href')).toBe('/import')
+  })
+})
+
+describe('LibraryView 確認', () => {
+  it('刪除取消 → 沒呼叫;確認 → 呼叫', async () => {
+    m.deleteItem.mockResolvedValue(undefined)
+    const { wrapper } = await mountView([item({ id: 1 })])
+    await wrapper.get('[data-testid="item-menu-1"]').trigger('click')
+    await wrapper.get('[data-testid="item-delete-1"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-cancel"]').trigger('click')
+    await flushPromises()
+    expect(m.deleteItem).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="item-menu-1"]').trigger('click')
+    await wrapper.get('[data-testid="item-delete-1"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-ok"]').trigger('click')
+    await flushPromises()
+    expect(m.deleteItem).toHaveBeenCalledTimes(1)
+    expect(m.deleteItem).toHaveBeenCalledWith(1)
+  })
+
+  it('更新取消 → 沒呼叫;確認 → 呼叫', async () => {
+    m.updateItemFromSource.mockResolvedValue(item({ id: 1 }))
+    const { wrapper } = await mountView([item({ id: 1, source_changed: true })])
+    await wrapper.get('[data-testid="item-menu-1"]').trigger('click')
+    await wrapper.get('[data-testid="item-update-1"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-cancel"]').trigger('click')
+    await flushPromises()
+    expect(m.updateItemFromSource).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="item-menu-1"]').trigger('click')
+    await wrapper.get('[data-testid="item-update-1"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-ok"]').trigger('click')
+    await flushPromises()
+    expect(m.updateItemFromSource).toHaveBeenCalledTimes(1)
+    expect(m.updateItemFromSource).toHaveBeenCalledWith(1)
+  })
+
+  it('刪除失敗 → 顯示後端原因', async () => {
+    m.deleteItem.mockRejectedValue(new Error('無法移開 週會.audio.mp3'))
+    const { wrapper } = await mountView([item({ id: 1 })])
+    await wrapper.get('[data-testid="item-menu-1"]').trigger('click')
+    await wrapper.get('[data-testid="item-delete-1"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-ok"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="error"]')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="error"]').text()).toBe('無法移開 週會.audio.mp3')
+  })
+})
+
+describe('LibraryView 移動與路由', () => {
+  it('移動後顯示新標題(重新讀取的結果)', async () => {
+    const { wrapper } = await mountView([item({ id: 1, title: '週會' })])
+    m.moveItem.mockResolvedValue(item({ id: 1, title: '週會 (2)', category_id: 2 }))
+    m.listItems.mockResolvedValue([item({ id: 1, title: '週會 (2)', category_id: 2 })])
+    await wrapper.get('[data-testid="item-menu-1"]').trigger('click')
+    const select = wrapper.get('[data-testid="item-move-1"]')
+    await select.setValue('2')
+    await flushPromises()
+    expect(m.moveItem).toHaveBeenCalledWith(1, 2)
+    expect(wrapper.get('[data-testid="item-title"]').text()).toBe('週會 (2)')
+  })
+
+  it('?category=2 → 以該分類讀取項目;點「全部」回到沒有 query', async () => {
+    const { wrapper, router } = await mountView([], '/?category=2')
+    expect(m.listItems).toHaveBeenCalledWith(2)
+    await wrapper.get('[data-testid="category-all"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query.category).toBeUndefined()
+    expect(m.listItems).toHaveBeenLastCalledWith(null)
+  })
+
+  it('點分類 → 網址帶 ?category=', async () => {
+    const { wrapper, router } = await mountView([])
+    await wrapper.get('[data-testid="category-1"] .name').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query.category).toBe('1')
+    expect(m.listItems).toHaveBeenLastCalledWith(1)
+  })
+})

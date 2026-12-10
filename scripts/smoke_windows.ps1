@@ -8,9 +8,11 @@
 
   Stage Version: run "<exe> --health-check" and compare its output with "<slug> <ExpectedVersion>".
   Stage Server : start the exe on a random free port with a throw-away data directory, wait for the health
-                 endpoint, compare its version, then CREATE an item and READ IT BACK.
+                 endpoint, compare its version, then CREATE a category and READ IT BACK (by id and in the
+                 list), and check that its folder exists under "<data dir>\KnowledgeBase".
                  The health endpoint swallows database errors and still says "ok", so only the
-                 create-and-read-back step can catch a bundle whose migrations never ran.
+                 create-and-read-back step can catch a bundle whose migrations never ran. The folder check
+                 also proves that the default knowledge base location is writable in a frozen bundle.
   Stage All    : Version, then Server (default).
 
   Exit codes (the message always starts with a tag that names the failing part):
@@ -19,7 +21,7 @@
     10  [SMOKE-VERSION]  --health-check exited with a non-zero code
     11  [SMOKE-VERSION]  version mismatch (health-check output or health endpoint)
     12  [SMOKE-START]    the server exited early or never became healthy
-    13  [SMOKE-DATA]     creating an item or reading it back failed
+    13  [SMOKE-DATA]     creating a category, reading it back, or its folder failed
     20  [SMOKE-ERROR]    unexpected error in this script
 
 .PARAMETER ExePath
@@ -84,7 +86,7 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
     $port = Get-FreePort
     $logOut = Join-Path $dataDir "stdout.log"
     $logErr = Join-Path $dataDir "stderr.log"
-    $names = @(($EnvPrefix + "PORT"), ($EnvPrefix + "DATA_DIR"), ($EnvPrefix + "NO_BROWSER"), ($EnvPrefix + "MODE"), ($EnvPrefix + "HOST"))
+    $names = @(($EnvPrefix + "PORT"), ($EnvPrefix + "DATA_DIR"), ($EnvPrefix + "NO_BROWSER"), ($EnvPrefix + "MODE"), ($EnvPrefix + "HOST"), ($EnvPrefix + "KB_DIR"))
     $saved = @{}
     foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
     $process = $null
@@ -96,6 +98,7 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
         Set-ProcessEnv ($EnvPrefix + "NO_BROWSER") "1"
         Set-ProcessEnv ($EnvPrefix + "MODE") ""
         Set-ProcessEnv ($EnvPrefix + "HOST") ""
+        Set-ProcessEnv ($EnvPrefix + "KB_DIR") ""
         $base = "http://127.0.0.1:" + $port
         $process = Start-Process -FilePath $Exe -WorkingDirectory $bundleDir -PassThru -NoNewWindow `
             -RedirectStandardOutput $logOut -RedirectStandardError $logErr
@@ -126,28 +129,33 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
         # The health endpoint answers ok even when the database is unusable. Create, then read back.
         # NOTE: the trailing slash of the collection URL must stay: the packaged app mounts the SPA at /,
         # and a URL without the slash is taken by the static files before any redirect can happen.
-        $body = @{ name = "smoke-test-item" } | ConvertTo-Json -Compress
+        $categoryName = "smoke-test-category"
+        $body = @{ name = $categoryName } | ConvertTo-Json -Compress
         try {
-            $created = Invoke-RestMethod -Uri ($base + $ApiBase + "/items/") -Method Post -ContentType "application/json" -Body $body -TimeoutSec 10
+            $created = Invoke-RestMethod -Uri ($base + $ApiBase + "/categories/") -Method Post -ContentType "application/json" -Body $body -TimeoutSec 10
         } catch {
-            throw (New-SmokeError 13 ("[SMOKE-DATA] creating an item failed (is the database migrated in this bundle?): " + $_.Exception.Message))
+            throw (New-SmokeError 13 ("[SMOKE-DATA] creating a category failed (is the database migrated in this bundle?): " + $_.Exception.Message))
         }
         if ($null -eq $created -or $null -eq $created.id) {
             throw (New-SmokeError 13 "[SMOKE-DATA] the create response has no id")
         }
         try {
-            $fetched = Invoke-RestMethod -Uri ($base + $ApiBase + "/items/" + $created.id) -TimeoutSec 10
-            $listed = @(Invoke-RestMethod -Uri ($base + $ApiBase + "/items/") -TimeoutSec 10)
+            $fetched = Invoke-RestMethod -Uri ($base + $ApiBase + "/categories/" + $created.id) -TimeoutSec 10
+            $listed = @(Invoke-RestMethod -Uri ($base + $ApiBase + "/categories/") -TimeoutSec 10)
         } catch {
-            throw (New-SmokeError 13 ("[SMOKE-DATA] reading the item back failed: " + $_.Exception.Message))
+            throw (New-SmokeError 13 ("[SMOKE-DATA] reading the category back failed: " + $_.Exception.Message))
         }
-        if ($fetched.name -ne "smoke-test-item") {
+        if ($fetched.name -ne $categoryName) {
             throw (New-SmokeError 13 ("[SMOKE-DATA] read-back returned name '" + $fetched.name + "'"))
         }
         if (-not (@($listed | ForEach-Object { $_.id }) -contains $created.id)) {
-            throw (New-SmokeError 13 "[SMOKE-DATA] the created item is missing from the list")
+            throw (New-SmokeError 13 "[SMOKE-DATA] the created category is missing from the list")
         }
-        Write-Host ("[SMOKE-DATA] ok: item " + $created.id + " created and read back")
+        $folder = Join-Path (Join-Path $dataDir "KnowledgeBase") $categoryName
+        if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the category folder was not created: " + $folder))
+        }
+        Write-Host ("[SMOKE-DATA] ok: category " + $created.id + " created, read back, and its folder exists")
     }
     finally {
         if ($null -ne $process -and -not $process.HasExited) {

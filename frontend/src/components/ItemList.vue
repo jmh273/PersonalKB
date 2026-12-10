@@ -1,0 +1,164 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { useLibraryStore } from '../stores/library'
+import type { Item } from '../services/api'
+import { formatDate, formatDuration } from '../utils/format'
+import ConfirmDialog from './ConfirmDialog.vue'
+
+defineProps<{ items: Item[] }>()
+
+const store = useLibraryStore()
+const openMenuId = ref<number | null>(null)
+const pendingDelete = ref<Item | null>(null)
+const pendingUpdate = ref<Item | null>(null)
+
+function toggleMenu(id: number): void {
+  openMenuId.value = openMenuId.value === id ? null : id
+}
+
+async function move(item: Item, event: Event): Promise<void> {
+  const select = event.target as HTMLSelectElement
+  const categoryId = Number(select.value)
+  select.value = ''
+  if (!Number.isInteger(categoryId) || categoryId <= 0) return
+  openMenuId.value = null
+  await store.moveItem(item.id, categoryId)
+}
+
+async function confirmDelete(): Promise<void> {
+  const target = pendingDelete.value
+  pendingDelete.value = null
+  if (target) await store.removeItem(target.id)
+}
+
+async function confirmUpdate(): Promise<void> {
+  const target = pendingUpdate.value
+  pendingUpdate.value = null
+  if (target) await store.updateItem(target.id)
+}
+
+function askDelete(item: Item): void {
+  openMenuId.value = null
+  pendingDelete.value = item
+}
+
+function askUpdate(item: Item): void {
+  openMenuId.value = null
+  pendingUpdate.value = item
+}
+</script>
+
+<template>
+  <ul class="items">
+    <li v-for="item in items" :key="item.id" :data-testid="`item-${item.id}`">
+      <span class="icon" :title="item.kind === 'recording' ? '錄音' : '文件'" data-testid="item-icon">{{
+        item.kind === 'recording' ? '♪' : '▤'
+      }}</span>
+      <RouterLink
+        v-if="item.kind === 'recording'"
+        :to="`/items/${item.id}/play`"
+        class="title"
+        data-testid="item-title"
+        >{{ item.title }}</RouterLink
+      >
+      <span v-else class="title" data-testid="item-title">{{ item.title }}</span>
+      <span v-if="item.recorded_at" class="meta" data-testid="item-date">{{
+        formatDate(item.recorded_at)
+      }}</span>
+      <span v-if="item.duration_s !== null" class="meta" data-testid="item-duration">{{
+        formatDuration(item.duration_s)
+      }}</span>
+      <span v-if="item.kind === 'recording' && !item.timed" class="tag" data-testid="tag-untimed"
+        >沒有時間對應</span
+      >
+      <span v-if="item.source_changed" class="tag" data-testid="tag-source-changed">來源已更新</span>
+      <span class="menu">
+        <button type="button" :data-testid="`item-menu-${item.id}`" @click="toggleMenu(item.id)">
+          &#8943;
+        </button>
+        <div v-if="openMenuId === item.id" class="menu-body">
+          <select :data-testid="`item-move-${item.id}`" @change="move(item, $event)">
+            <option value="">移到…</option>
+            <option
+              v-for="category in store.categories.filter((c) => c.id !== item.category_id)"
+              :key="category.id"
+              :value="category.id"
+            >
+              {{ category.name }}
+            </option>
+          </select>
+          <button
+            v-if="item.source_changed"
+            type="button"
+            :data-testid="`item-update-${item.id}`"
+            @click="askUpdate(item)"
+          >
+            更新
+          </button>
+          <button type="button" :data-testid="`item-delete-${item.id}`" @click="askDelete(item)">
+            刪除
+          </button>
+        </div>
+      </span>
+    </li>
+  </ul>
+  <ConfirmDialog
+    v-if="pendingDelete"
+    :target="pendingDelete.title"
+    confirm-label="刪除"
+    @confirm="confirmDelete"
+    @cancel="pendingDelete = null"
+  />
+  <ConfirmDialog
+    v-if="pendingUpdate"
+    :target="pendingUpdate.title"
+    confirm-label="更新"
+    @confirm="confirmUpdate"
+    @cancel="pendingUpdate = null"
+  />
+</template>
+
+<style scoped>
+.items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+li {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  padding: 0.4rem 0.25rem;
+  border-bottom: 1px solid #eef0f2;
+}
+.title {
+  flex: 1;
+  color: inherit;
+  word-break: break-all;
+}
+.meta {
+  color: #6b7280;
+  font-variant-numeric: tabular-nums;
+}
+.tag {
+  font-size: 0.8rem;
+  padding: 0 0.4rem;
+  border-radius: 4px;
+  background: #fff4d6;
+}
+.menu {
+  position: relative;
+}
+.menu-body {
+  position: absolute;
+  right: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.4rem;
+  background: #fff;
+  border: 1px solid #d8dee4;
+  border-radius: 6px;
+}
+</style>

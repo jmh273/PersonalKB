@@ -56,6 +56,55 @@ def test_serve_upgrades_the_database_before_starting_the_server(monkeypatch: pyt
     assert calls == ["upgrade", "run"]
 
 
+def test_serve_recovers_the_knowledge_base_between_upgrade_and_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 上次中途結束的搬檔作業要在伺服器開始接請求之前完成回復,而且在資料庫升級之後。
+    from app.services.library import kb_files
+
+    entry = _load_entrypoint()
+    calls: list[str] = []
+    monkeypatch.setattr(entry, "upgrade_database_if_present", lambda: calls.append("upgrade"))
+
+    def fake_recover() -> list[str]:
+        calls.append("recover")
+        return []
+
+    monkeypatch.setattr(kb_files, "recover", fake_recover)
+    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: calls.append("run"))
+    monkeypatch.setattr(entry, "schedule_browser_open", lambda _port: False)
+    assert entry.serve() == 0
+    assert calls == ["upgrade", "recover", "run"]
+
+
+def test_recover_failures_are_reported_to_stderr_and_do_not_block_startup(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from app.services.library import kb_files
+
+    def boom() -> list[str]:
+        raise RuntimeError("journal exploded")
+
+    entry = _load_entrypoint()
+    ran: list[str] = []
+    monkeypatch.setattr(entry, "upgrade_database_if_present", lambda: None)
+    monkeypatch.setattr(kb_files, "recover", boom)
+    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: ran.append("run"))
+    monkeypatch.setattr(entry, "schedule_browser_open", lambda _port: False)
+    assert entry.serve() == 0
+    assert ran == ["run"]
+    assert "journal exploded" in capsys.readouterr().err
+
+
+def test_reported_recover_problems_are_printed_to_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from app.services.library import kb_files
+
+    entry = _load_entrypoint()
+    monkeypatch.setattr(kb_files, "recover", lambda: ["作業日誌 x.json 處理失敗,已保留"])
+    entry.recover_knowledge_base()
+    assert "x.json" in capsys.readouterr().err
+
+
 def test_unrecognized_mode_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
     entry = _load_entrypoint()
     monkeypatch.setattr(settings, "MODE", "servr")

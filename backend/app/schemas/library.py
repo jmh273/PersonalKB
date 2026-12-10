@@ -1,0 +1,80 @@
+"""知識庫的對外契約(design D11)。欄位與前端 services/api.ts 是同一份契約的兩側。"""
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+
+class CategoryCreate(BaseModel):
+    name: str
+
+
+class CategoryUpdate(BaseModel):
+    name: str
+
+
+class CategoryRead(BaseModel):
+    id: int
+    name: str
+    item_count: int
+
+
+class ItemRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    kind: str
+    category_id: int
+    title: str
+    # 不帶時區的本地時間;序列化成 `2026-11-30T14:05:09`,前端只切字串取日期。
+    recorded_at: datetime | None
+    duration_s: float | None
+    timed: bool
+    source_changed: bool
+
+
+class ItemMove(BaseModel):
+    category_id: int
+
+
+class Cue(BaseModel):
+    start_ms: int
+    end_ms: int
+    text: str
+
+
+class TranscriptRead(BaseModel):
+    cues: list[Cue] | None
+    lines: list[str]
+
+
+class ScanRequest(BaseModel):
+    path: str
+
+
+class SourceGroup(BaseModel):
+    prefix: str
+    status: Literal["new", "imported", "source_updated", "unavailable"]
+    reason: str | None
+    item_id: int | None
+    has_srt: bool
+
+
+class ScanResponse(BaseModel):
+    source_dir: str
+    preselect: str | None
+    groups: list[SourceGroup]
+
+
+class ImportRequest(BaseModel):
+    source_dir: str
+    prefixes: list[str]
+    category_id: int
+
+
+class ImportResult(BaseModel):
+    prefix: str
+    item_id: int | None
+    title: str | None
+    error: str | None

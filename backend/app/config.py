@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     # server 模式的 Host 標頭允許清單(逗號分隔;`*` = 不限制)。空 = 只允許 localhost 與 127.0.0.1。
     ALLOWED_HOSTS: str = ""
     CORS_ORIGINS: str = "http://localhost:5173"
+    # 知識庫位置:空 = 執行期資料目錄下的 KnowledgeBase;其他值必須是完整路徑(見 kb_location)。
+    KB_DIR: str = ""
 
     @property
     def cors_origin_list(self) -> list[str]:

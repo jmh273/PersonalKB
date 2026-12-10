@@ -110,6 +110,21 @@ def upgrade_database_if_present() -> None:
     upgrade_database()
 
 
+def recover_knowledge_base() -> None:
+    """完成上次程式中途結束留下的知識庫作業(往回滾或往前清理)。失敗只印到 stderr,不中斷啟動。"""
+    import sys
+
+    from app.services.library import kb_files
+
+    try:
+        problems = kb_files.recover()
+    except Exception as exc:  # noqa: BLE001 - 啟動回復不因任何錯誤而擋住啟動
+        print(f"[kb recover] failed: {exc}", file=sys.stderr)
+        return
+    for problem in problems:
+        print(f"[kb recover] {problem}", file=sys.stderr)
+
+
 def take_startup_snapshot() -> None:
     """server 模式:在資料庫升級**之前**留一份快照(同時是每次更新前的備份)。
 
@@ -161,6 +176,7 @@ def serve() -> int:
     if mode is Mode.SERVER:
         take_startup_snapshot()
     upgrade_database_if_present()
+    recover_knowledge_base()
     # server 模式一律不開瀏覽器:伺服器上沒有人在看螢幕。
     if mode is not Mode.SERVER:
         schedule_browser_open(port)
