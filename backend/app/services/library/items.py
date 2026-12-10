@@ -14,10 +14,10 @@ from app.services.library.errors import ConflictError, NotFoundError
 from app.services.library.locks import kb_lock
 from app.services.library.names import name_key, unique_title
 from app.services.library.roles import (
+    ALL_ROLE_SUFFIX,
     PKB_DEL_SUFFIX,
     ROLE_POLISHED_SRT,
     ROLE_POLISHED_TXT,
-    ROLES,
 )
 
 
@@ -45,11 +45,11 @@ async def _category_of(db: AsyncSession, item: Item) -> Category:
 
 
 def _tracked_paths(item: Item, category_name: str, title: str | None = None) -> dict[str, Path]:
-    roles = {file.role for file in item.files}
+    # 依 item.files 的角色(錄音三個、文件一個)推出路徑,不是只看錄音角色。
     return {
-        role: layout.item_file_path(category_name, title or item.title, role)
-        for role in ROLES
-        if role in roles
+        file.role: layout.item_file_path(category_name, title or item.title, file.role)
+        for file in item.files
+        if file.role in ALL_ROLE_SUFFIX
     }
 
 

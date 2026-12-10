@@ -5,7 +5,10 @@ from pathlib import Path
 import pytest
 from httpx import AsyncClient
 
+from app.database import async_session_factory
+from app.models import Item, ItemFile
 from app.services.library import kb_files
+from app.services.library.names import name_key
 from tests.unit.vt_fixture import (
     aligned_cues,
     import_prefix,
@@ -246,3 +249,54 @@ async def test_audio_missing_from_the_kb_is_404_naming_the_file(
     response = await client.get(f"{ITEMS}{item_id}/audio")
     assert response.status_code == 404, response.text
     assert "ba-週會.audio.mp3" in response.json()["detail"]
+
+
+async def _document_item(category_id: int, folder: Path, title: str, data: bytes = b"%PDF-fixture") -> int:
+    """以 service 層直接寫一筆 kind='document'、一列 original_pdf 的項目,並在分類資料夾放 `<標題>.pdf`。"""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{title}.pdf").write_bytes(data)
+    async with async_session_factory() as session:
+        item = Item(kind="document", category_id=category_id, title=title, title_key=name_key(title))
+        item.files.append(
+            ItemFile(role="original_pdf", size_bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+        )
+        session.add(item)
+        await session.commit()
+        return item.id
+
+
+async def test_move_document_takes_its_original_file_along(client: AsyncClient, kb_dir: Path) -> None:
+    cat_a = await new_category(client, "doc-mv-講義")
+    cat_b = await new_category(client, "doc-mv-專案")
+    item_id = await _document_item(cat_a, kb_dir / "doc-mv-講義", "報告")
+    response = await client.patch(f"{ITEMS}{item_id}", json={"category_id": cat_b})
+    assert response.status_code == 200, response.text
+    assert response.json()["category_id"] == cat_b
+    assert (kb_dir / "doc-mv-專案" / "報告.pdf").read_bytes() == b"%PDF-fixture"
+    assert not (kb_dir / "doc-mv-講義" / "報告.pdf").exists()
+    assert _journal_is_empty()
+
+
+async def test_move_document_into_a_category_with_a_recording_of_the_same_title_renames_it(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path
+) -> None:
+    cat_a = await new_category(client, "doc-mc-A")
+    cat_b = await new_category(client, "doc-mc-B")
+    await _full_item(client, tmp_path, cat_b, "報告")
+    item_id = await _document_item(cat_a, kb_dir / "doc-mc-A", "報告")
+    response = await client.patch(f"{ITEMS}{item_id}", json={"category_id": cat_b})
+    assert response.status_code == 200, response.text
+    assert response.json()["title"] == "報告 (2)"
+    assert (kb_dir / "doc-mc-B" / "報告 (2).pdf").is_file()
+    assert (kb_dir / "doc-mc-B" / "報告.polished.txt").is_file()  # 錄音的檔沒被動
+    assert not (kb_dir / "doc-mc-A" / "報告.pdf").exists()
+
+
+async def test_delete_document_removes_its_original_file(client: AsyncClient, kb_dir: Path) -> None:
+    cat = await new_category(client, "doc-del-講義")
+    item_id = await _document_item(cat, kb_dir / "doc-del-講義", "報告")
+    response = await client.delete(f"{ITEMS}{item_id}")
+    assert response.status_code == 204
+    assert not (kb_dir / "doc-del-講義" / "報告.pdf").exists()
+    assert list((kb_dir / "doc-del-講義").iterdir()) == []
+    assert _journal_is_empty()

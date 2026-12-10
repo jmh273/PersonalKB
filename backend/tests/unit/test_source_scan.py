@@ -186,3 +186,11 @@ def test_hash_file_matches_known_sha256(tmp_path: Path) -> None:
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
     )
 
+
+
+def test_document_files_in_the_source_folder_belong_to_no_recording_group(tmp_path: Path, kb: Path) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "報告.txt").write_bytes(txt_bytes(["甲"]))
+    (src / "講義.pdf").write_bytes(b"%PDF-fixture")
+    assert scan_folder(src, kb) == []

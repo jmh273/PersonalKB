@@ -35,6 +35,13 @@ class LedgerEntry:
     start_ms: int | None
     end_ms: int | None
     text: str
+    # 文件位置(錄音為預設值 None):PDF 頁碼、docx/md 標題路徑、txt/md 行號範圍。
+    kind: str = "recording"
+    doc_type: str | None = None
+    page: int | None = None
+    heading_path: list[str] | None = None
+    line_from: int | None = None
+    line_to: int | None = None
 
 
 def format_ms(ms: int) -> str:
@@ -44,11 +51,32 @@ def format_ms(ms: int) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
 
+def format_lines(line_from: int, line_to: int) -> str:
+    return f"第 {line_from} 行" if line_from == line_to else f"第 {line_from}–{line_to} 行"
+
+
+def location_text(entry: LedgerEntry) -> str | None:
+    """文件段落的位置文字:PDF「第 N 頁」;docx「章節:A > B」(路徑空則省略);txt「第 a–b 行」;md「章節:A > B,第 a–b 行」。"""
+    if entry.kind != "document":
+        return None
+    parts: list[str] = []
+    if entry.doc_type == "pdf" and entry.page is not None:
+        parts.append(f"第 {entry.page} 頁")
+    if entry.doc_type in ("docx", "md") and entry.heading_path:
+        parts.append("章節:" + " > ".join(entry.heading_path))
+    if entry.doc_type in ("txt", "md") and entry.line_from is not None and entry.line_to is not None:
+        parts.append(format_lines(entry.line_from, entry.line_to))
+    return ",".join(parts) or None
+
+
 def build_prompt(question: str, entries: Sequence[LedgerEntry]) -> str:
     blocks: list[str] = []
     for entry in entries:
         head = f"[S{entry.code}] 項目:{entry.title}|分類:{entry.category_name}"
         if entry.timed and entry.start_ms is not None:
             head += f"|時間:{format_ms(entry.start_ms)}"
+        location = location_text(entry)
+        if location is not None:
+            head += f"|位置:{location}"
         blocks.append(f"{head}\n{entry.text}")
     return "問題:" + question + "\n\n依據帳:\n\n" + "\n\n".join(blocks)

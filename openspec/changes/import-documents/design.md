@@ -88,7 +88,7 @@ ExtractedDoc = {doc_type: 'pdf'|'docx'|'txt'|'md',
 ```
 
 - **PDF**(`extract_pdf.py`,`pypdf`):逐頁 `page.extract_text()`,以 `\n` 拆行;每行帶 `page`(1 起)。行號全文件連續編。
-  - 文字層判定:每頁「非空白字元數」(去掉所有 Unicode 空白後的 `len`);`MIN_PAGE_CHARS = 10`(🟡 起點,未量測)。**每一頁都少於門檻 → 拒絕**:「這份 PDF 沒有文字(可能是掃描檔),目前不支援」;部分頁少於門檻 → 照常匯入,結果附「第 3、5 頁沒有文字,這幾頁不會被搜尋到」(最多列 10 頁,其餘寫「等 N 頁」)。
+  - 文字層判定:每頁「非空白字元數」(去掉所有 Unicode 空白後的 `len`);`MIN_PAGE_CHARS = 10`(🟡 起點,未量測)。**每一頁都少於門檻 → 拒絕**:「這份 PDF 沒有文字(可能是掃描檔),目前不支援」;部分頁少於門檻 → 照常匯入,**這些頁的行在抽取時整頁丟掉**(不進檢視資料、不進切段,主 session 2026-12-10 裁定),結果附「第 3、5 頁沒有文字,這幾頁不會被搜尋到」(最多列 10 頁,其餘寫「等 N 頁」)。
   - 為什麼不是「總字數為 0 才拒絕」:掃描器常在影像上疊頁碼或機器序號的文字層,總字數不為 0,卻沒有可搜尋的內容;為什麼不用更高門檻:短講義一頁可能只有一句標題。10 字是兩者之間的起點,真實 PDF 試抽(tasks 1.7)後再調,調了不影響規格(規格寫「門檻」不寫數字)。
   - 加密:`reader.is_encrypted` 時先 `decrypt("")`;失敗,或 pypdf 因缺 AES 套件丟 `DependencyError` →「這份 PDF 有密碼保護,目前不支援」。損毀(`PdfReadError` 等)→「無法讀取這份 PDF:<原因>」。0 頁 → 同「沒有文字」。
   - 函式庫選擇:**預設 `pypdf`**(純 Python、不需資料檔,凍結風險最低)。抽取介面只有 `extract_pdf(data: bytes) -> ExtractedDoc`,換成 `pdfminer.six`/`pdfplumber` 只改這個模組。決定點:tasks 1.3 的合成中文 PDF 與 1.7 的真實 PDF 試抽;若 `pypdf` 在預定義 CMap(無 ToUnicode)的中文 PDF 或真實檔上抽不出正確文字,停下回報,由主 session 決定是否改用 `pdfminer.six`(它帶 CMap 資料檔,打包時要 `collect_data_files`,自測要涵蓋)。
@@ -108,6 +108,7 @@ ExtractedDoc = {doc_type: 'pdf'|'docx'|'txt'|'md',
 - 抽取在複製**之前**做,且用讀進記憶體的同一份位元組;為避免讀兩次,`copy_to_temp` 之後再比對它回傳的雜湊與抽取時那份位元組的雜湊,不同(兩次讀之間來源被改)→ 該檔失敗「讀取時來源檔正在變動,請再試一次」並回滾。
 - 為什麼抽取失敗就不匯入(而不是匯入後標「索引失敗」):沒有文字的文件在知識庫裡毫無用途,使用者也看不出為何搜不到;匯入當下說清楚原因(探索文件 §10「退回要說原因」)。
 - 結果:`{name, item_id|null, title|null, error|null, warning|null}`;`warning` 收「部分頁沒有文字」與「檔名已調整,原檔名為…」。
+- 內容重複:與資料庫既有文件**或同一批已匯入成功的檔**的 SHA-256 相同 → 以「內容與「分類/標題」相同」擋下(驗證後修正,主 session 2026-12-10 裁定)。
 - 更新(`POST /items/{id}/update-from-source` 依 `kind` 分派):重新讀來源 → 抽取;失敗 → 409 並說原因,知識庫檔與紀錄不變 → 階段 2 D7/D8 的更新改名(`正式 → .pkb-bak`、`.pkb-tmp → 正式`)→ 更新 `item_files.sha256`/大小、日期、`source_changed=false` → 提交 → kick。來源檔不存在 → 409「來源檔不存在:<路徑>」。來源副檔名變了不會發生(身分含檔名)。
 - 只有 TXT 的錄音組被當文件匯入後,若使用者之後在 VoiceTranscribe 補回 MP3:錄音匯入會把它當新的錄音組(`source_key` 格式不同),文件那筆不受影響;兩筆標題相同時錄音得到「 (2)」。接受(Risks)。
 
@@ -119,7 +120,7 @@ ExtractedDoc = {doc_type: 'pdf'|'docx'|'txt'|'md',
   3. **累積**:同一節內從某單位開始依序加入下一個單位,直到字數(單位文字 `len` 的和)達到 `TARGET_CHARS` 或節結束;單一單位超過目標自成一段;單位不切斷。段落文字＝各單位以 `\n` 連接(單位內部的行也以 `\n` 連接)。
   4. **不重疊**(`overlap = 0`):文件的段落與標題是作者給的語意邊界,錄音逐句稿沒有這種邊界才需要重疊;不重疊也讓「行號範圍」與檢視頁的反白一一對應。🟡 起點,未量測;問答實測若邊界問題明顯再加。
   5. **位置**:PDF `page`(＋`line_from`/`line_to` 為抽出文字的行號,供檢視頁用,不顯示);docx `heading_path`＋`line_from`/`line_to`(抽出文字的行號);txt `line_from`/`line_to`(＝原檔行號);md `line_from`/`line_to`＋`heading_path`。錄音欄位(`start_ms`、`sentence_*`)為空。
-- 常數:`TARGET_CHARS` 沿用階段 3 的值(500,起點、未量測);切段器名稱 `pdf/1`、`docx/1`、`text/1`、`markdown/1`;改規則或常數 MUST 把版本加一(與階段 3 D3 同規則)。
+- 常數:`TARGET_CHARS` 沿用階段 3 的值(500,起點、未量測);切段器名稱 `pdf/2`(驗證後修正:低於門檻的頁整頁丟掉,由 `pdf/1` 升版)、`docx/1`、`text/1`、`markdown/1`;改規則或常數 MUST 把版本加一(與階段 3 D3 同規則)。
 - 來源指紋:`source_sha256 = sha256("doc|{原檔 sha256}")`。
 - `line_*` 的語意:階段 3 D1 寫的是「原檔行號範圍(txt/md)」;本 change 把它擴充為「`ExtractedDoc` 的行號」——txt/md 兩者相同,PDF/docx 沒有「原檔行號」,用抽出文字的行號讓檢視頁能反白。見「對階段 2/3 的依賴」。
 
@@ -144,6 +145,8 @@ ExtractedDoc = {doc_type: 'pdf'|'docx'|'txt'|'md',
 - 播放頁收到 `kind='document'` 的項目 → `router.replace('/items/:id/view')`;檢視頁收到錄音 → 轉播放頁。資料頁點標題:錄音 → 播放頁、文件 → 檢視頁。
 
 ### D10. API 契約(增量;沿用階段 2 D11 規則:集合路徑結尾帶斜線、錯誤 `{"detail"}`)
+
+- 錄音掃描的 `SourceGroup` 加 `has_polished_txt: bool`;前端只在原因為「沒有 MP3」且此欄為 true 時顯示「改用文件匯入」(驗證後修正,主 session 2026-12-10 裁定)。
 
 | 方法與路徑 | 本體 / 參數 | 回應 |
 | --- | --- | --- |

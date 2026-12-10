@@ -15,6 +15,18 @@ ROLE_SUFFIX: dict[str, str] = {
 }
 ROLES: tuple[str, ...] = (ROLE_AUDIO, ROLE_POLISHED_SRT, ROLE_POLISHED_TXT)
 
+# 文件項目的角色:一筆文件在 item_files 恰有一列,角色決定格式。
+# 🔴 MUST NOT 併進 ROLE_SUFFIX:split_role/title_of_file/source_scan 的語意是「錄音角色檔」,
+# 併進去會讓來源資料夾裡任何 .pdf/.txt 被當成錄音組的檔(design D2)。
+DOC_ROLE_SUFFIX: dict[str, str] = {
+    "original_pdf": ".pdf",
+    "original_docx": ".docx",
+    "original_txt": ".txt",
+    "original_md": ".md",
+}
+DOC_ROLES: tuple[str, ...] = tuple(DOC_ROLE_SUFFIX)
+ALL_ROLE_SUFFIX: dict[str, str] = {**ROLE_SUFFIX, **DOC_ROLE_SUFFIX}
+
 # 判斷「X.polished.txt 其實是前綴 X.polished 的未潤稿 TXT」用:該前綴有這些任一個檔就算自成一組。
 EXTENSION_MARKER_SUFFIXES: tuple[str, ...] = (
     ".audio.mp3",
@@ -56,3 +68,13 @@ def title_of_file(filename: str) -> str | None:
             break
     found = split_role(filename)
     return found[0] if found else None
+
+
+def doc_type_of(role: str) -> str | None:
+    """文件角色 → 格式('pdf'/'docx'/'txt'/'md');錄音角色或未知 → None。"""
+    suffix = DOC_ROLE_SUFFIX.get(role)
+    return suffix[1:] if suffix else None
+
+
+def doc_role_of(doc_type: str) -> str:
+    return "original_" + doc_type

@@ -12,9 +12,12 @@ export interface Category {
   item_count: number
 }
 
+export type DocType = 'pdf' | 'docx' | 'txt' | 'md'
+
 export interface Item {
   id: number
   kind: 'recording' | 'document'
+  doc_type: DocType | null
   category_id: number
   title: string
   recorded_at: string | null
@@ -42,6 +45,7 @@ export interface SourceGroup {
   reason: string | null
   item_id: number | null
   has_srt: boolean
+  has_polished_txt: boolean
 }
 
 export interface ScanResult {

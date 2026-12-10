@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.database import async_session_factory
 from app.models import ItemFile
 from app.services.library import kb_files
-from tests.unit.vt_fixture import aligned_cues, make_group, txt_bytes
+from tests.unit.vt_fixture import aligned_cues, make_group, srt_bytes, txt_bytes
 
 CATEGORIES = "/api/v1/categories/"
 SCAN = "/api/v1/imports/scan"
@@ -273,3 +273,17 @@ async def test_update_failing_on_the_second_rename_restores_everything(
     after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in folder.iterdir()}
     assert after == before
     assert (await client.get(f"{ITEMS}{item_id}")).json()["source_changed"] is True
+
+
+async def test_scan_tells_whether_a_group_without_mp3_has_a_polished_txt(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path
+) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "gtxt-只有字.polished.txt").write_bytes(txt_bytes(["甲"]))
+    (src / "gtxt-只有字幕.polished.srt").write_bytes(srt_bytes([(0, 1000, "甲")]))
+    groups = await _scan(client, src)
+    assert groups["gtxt-只有字"]["reason"] == "沒有 MP3"
+    assert groups["gtxt-只有字"]["has_polished_txt"] is True
+    assert groups["gtxt-只有字幕"]["reason"] == "沒有 MP3"
+    assert groups["gtxt-只有字幕"]["has_polished_txt"] is False

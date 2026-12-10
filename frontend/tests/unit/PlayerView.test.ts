@@ -55,6 +55,7 @@ function item(over: Partial<Item> = {}): Item {
   return {
     id: 1,
     kind: 'recording',
+    doc_type: null,
     category_id: 1,
     title: '週會',
     recorded_at: '2026-11-30T14:05:09',
@@ -300,5 +301,15 @@ describe('PlayerView 標題選單', () => {
     await flushPromises()
     expect(m.deleteItem).toHaveBeenCalledWith(1)
     expect(router.currentRoute.value.path).toBe('/')
+  })
+})
+
+describe('PlayerView 收到文件', () => {
+  it('項目是文件 → 轉到檢視頁,不取逐字稿', async () => {
+    const { wrapper, router } = await mountView({ item: { kind: 'document', doc_type: 'pdf', timed: false } })
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/items/1/view')
+    expect(m.getTranscript).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="audio"]').exists()).toBe(false)
   })
 })

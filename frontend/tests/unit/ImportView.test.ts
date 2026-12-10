@@ -13,12 +13,14 @@ vi.mock('../../src/services/api', () => ({
 
 import * as api from '../../src/services/api'
 import type { ScanResult, SourceGroup } from '../../src/services/api'
+import { createMemoryHistory } from 'vue-router'
+import { createAppRouter } from '../../src/router'
 import ImportView from '../../src/views/ImportView.vue'
 
 const m = vi.mocked(api)
 
 function group(prefix: string, over: Partial<SourceGroup> = {}): SourceGroup {
-  return { prefix, status: 'new', reason: null, item_id: null, has_srt: true, ...over }
+  return { prefix, status: 'new', reason: null, item_id: null, has_srt: true, has_polished_txt: true, ...over }
 }
 
 function scanOf(groups: SourceGroup[], preselect: string | null = null): ScanResult {
@@ -32,7 +34,10 @@ async function mountView(scan?: ScanResult) {
   ])
   m.listItems.mockResolvedValue([])
   if (scan) m.scanSource.mockResolvedValue(scan)
-  const wrapper = mount(ImportView, { global: { plugins: [createPinia()] } })
+  const router = createAppRouter(createMemoryHistory())
+  await router.push('/import')
+  await router.isReady()
+  const wrapper = mount(ImportView, { global: { plugins: [createPinia(), router] } })
   await flushPromises()
   return wrapper
 }
@@ -186,5 +191,36 @@ describe('ImportView 匯入', () => {
     const w = await mountView(scanOf([group('甲')]))
     await read(w)
     expect(w.get('[data-testid="import-btn"]').attributes('disabled')).toBeDefined()
+  })
+})
+
+describe('ImportView 改用文件匯入', () => {
+  it('原因「沒有 MP3」的組有連結,目標 path 為該組潤稿 TXT 的完整路徑;其他原因沒有', async () => {
+    const w = await mountView(
+      scanOf([
+        group('訪談', { status: 'unavailable', reason: '沒有 MP3' }),
+        group('講座', { status: 'unavailable', reason: '沒有潤稿 TXT' }),
+        group('週會'),
+      ]),
+    )
+    await read(w)
+    const link = w.get('[data-testid="group-訪談"] [data-testid="to-documents"]')
+    const href = link.attributes('href') ?? ''
+    expect(href.startsWith('/import/documents?')).toBe(true)
+    expect(new URLSearchParams(href.split('?')[1]).get('path')).toBe('D:\\錄音\\會議\\訪談.polished.txt')
+    expect(w.find('[data-testid="group-講座"] [data-testid="to-documents"]').exists()).toBe(false)
+    expect(w.find('[data-testid="group-週會"] [data-testid="to-documents"]').exists()).toBe(false)
+  })
+
+  it('原因「沒有 MP3」但沒有潤稿 TXT(只有 .polished.srt)的組沒有連結', async () => {
+    const w = await mountView(
+      scanOf([
+        group('只有字幕', { status: 'unavailable', reason: '沒有 MP3', has_polished_txt: false }),
+        group('訪談', { status: 'unavailable', reason: '沒有 MP3' }),
+      ]),
+    )
+    await read(w)
+    expect(w.find('[data-testid="group-只有字幕"] [data-testid="to-documents"]').exists()).toBe(false)
+    expect(w.find('[data-testid="group-訪談"] [data-testid="to-documents"]').exists()).toBe(true)
   })
 })

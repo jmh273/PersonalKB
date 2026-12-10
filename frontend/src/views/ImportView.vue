@@ -6,6 +6,9 @@ import type { ImportResult, ScanResult, SourceGroup } from '../services/api'
 import { getLastSourcePath, setLastSourcePath } from '../services/prefs'
 import { useLibraryStore } from '../stores/library'
 
+// 與後端 source_scan.REASON_NO_MP3 同字串:只有潤稿 TXT、沒有 MP3 的組(has_polished_txt)可改走文件匯入
+const NO_MP3_REASON = '沒有 MP3'
+
 const store = useLibraryStore()
 
 const path = ref(getLastSourcePath())
@@ -128,9 +131,15 @@ async function confirmUpdate(): Promise<void> {
           <span class="status" data-testid="status">來源已更新</span>
           <button type="button" data-testid="group-update" @click="pendingUpdate = group">更新</button>
         </template>
-        <span v-else-if="group.status === 'unavailable'" class="status" data-testid="status">{{
-          group.reason
-        }}</span>
+        <template v-else-if="group.status === 'unavailable'">
+          <span class="status" data-testid="status">{{ group.reason }}</span>
+          <RouterLink
+            v-if="group.reason === NO_MP3_REASON && group.has_polished_txt && scan"
+            :to="{ path: '/import/documents', query: { path: `${scan.source_dir}\\${group.prefix}.polished.txt` } }"
+            data-testid="to-documents"
+            >改用文件匯入</RouterLink
+          >
+        </template>
       </li>
     </ul>
 

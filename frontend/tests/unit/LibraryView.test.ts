@@ -40,6 +40,7 @@ function status(over: Partial<IndexStatus> = {}): IndexStatus {
 function item(over: Partial<Item> & { id: number }): Item {
   return {
     kind: 'recording',
+    doc_type: null,
     category_id: 1,
     title: `項目${over.id}`,
     recorded_at: '2026-11-30T14:05:09',
@@ -115,6 +116,26 @@ describe('LibraryView 標記的條件', () => {
     const { wrapper } = await mountView([item({ id: 7 })])
     expect(wrapper.get('[data-testid="item-title"]').attributes('href')).toBe('/items/7/play')
     expect(wrapper.get('[data-testid="import-link"]').attributes('href')).toBe('/import')
+  })
+
+  it('文件(timed=false):沒有「沒有時間對應」、沒有長度元素,標題連到檢視頁;對照的錄音仍有標記', async () => {
+    const { wrapper } = await mountView([
+      item({ id: 8, kind: 'document', doc_type: 'pdf', timed: false, duration_s: null }),
+      item({ id: 9, timed: false }),
+    ])
+    expect(wrapper.find('[data-testid="item-8"] [data-testid="tag-untimed"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="item-8"] [data-testid="item-duration"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="item-8"] [data-testid="item-title"]').attributes('href')).toBe(
+      '/items/8/view',
+    )
+    expect(wrapper.get('[data-testid="item-9"] [data-testid="tag-untimed"]').text()).toBe('沒有時間對應')
+  })
+
+  it('「匯入文件」連到 /import/documents', async () => {
+    const { wrapper } = await mountView([])
+    expect(wrapper.get('[data-testid="import-documents-link"]').attributes('href')).toBe(
+      '/import/documents',
+    )
   })
 })
 

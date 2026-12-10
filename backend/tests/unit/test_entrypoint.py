@@ -225,3 +225,46 @@ def test_self_test_does_not_start_the_server(monkeypatch: pytest.MonkeyPatch) ->
     entry = _load_entrypoint()
     monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: pytest.fail("must not start"))
     assert entry.main(["--self-test"]) == 0
+
+
+def test_self_test_reports_the_pdf_and_docx_steps(capsys: pytest.CaptureFixture[str]) -> None:
+    entry = _load_entrypoint()
+    assert entry.main(["--self-test"]) == 0
+    out = capsys.readouterr().out
+    assert "PDF extraction ok" in out and "docx round trip ok" in out
+
+
+def test_self_test_names_the_pdf_step_when_extraction_returns_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from app.services.documents import extract_pdf
+    from app.services.documents.model import ExtractedDoc
+
+    monkeypatch.setattr(extract_pdf, "extract_pdf", lambda data: ExtractedDoc("pdf", []))
+    entry = _load_entrypoint()
+    assert entry.main(["--self-test"]) != 0
+    out = capsys.readouterr().out
+    assert "FAILED at PDF" in out and "self-test ok" not in out
+
+
+def test_self_test_names_the_docx_step_when_reading_back_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import docx
+
+    def boom() -> object:
+        raise KeyError("default.docx template missing")
+
+    monkeypatch.setattr(docx, "Document", boom)
+    entry = _load_entrypoint()
+    assert entry.main(["--self-test"]) != 0
+    out = capsys.readouterr().out
+    assert "FAILED at docx" in out and "self-test ok" not in out
+
+
+def test_the_embedded_self_test_pdf_is_reproducible_from_the_fixture() -> None:
+    from app.services.documents.selftest_pdf import SELFTEST_PDF, SELFTEST_TEXT
+    from tests.unit.pdf_fixture import cjk_identity_pdf
+
+    assert SELFTEST_TEXT == "會議紀錄在週三審查預算"
+    assert SELFTEST_PDF == cjk_identity_pdf(SELFTEST_TEXT)

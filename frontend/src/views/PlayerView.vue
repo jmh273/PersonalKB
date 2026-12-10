@@ -54,12 +54,14 @@ function checkVisible(): void {
 async function load(): Promise<void> {
   loadError.value = ''
   try {
-    const [loadedItem, loadedTranscript] = await Promise.all([
-      getItem(itemId.value),
-      getTranscript(itemId.value),
-    ])
+    const loadedItem = await getItem(itemId.value)
+    if (loadedItem.kind === 'document') {
+      // 文件沒有音訊與逐字稿:轉到檢視頁
+      await router.replace(`/items/${loadedItem.id}/view`)
+      return
+    }
     item.value = loadedItem
-    transcript.value = loadedTranscript
+    transcript.value = await getTranscript(itemId.value)
   } catch (e) {
     loadError.value = e instanceof Error ? e.message : String(e)
   }

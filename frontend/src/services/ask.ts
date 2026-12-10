@@ -1,3 +1,4 @@
+import type { DocType } from './api'
 import { jsonBody, request } from './http'
 
 export interface Source {
@@ -9,6 +10,13 @@ export interface Source {
   start_ms: number | null
   end_ms: number | null
   excerpt: string
+  // 文件出處的位置;錄音為 null(import-documents D8)
+  kind: 'recording' | 'document'
+  doc_type: DocType | null
+  page: number | null
+  heading_path: string[] | null
+  line_from: number | null
+  line_to: number | null
 }
 
 export interface AskResult {

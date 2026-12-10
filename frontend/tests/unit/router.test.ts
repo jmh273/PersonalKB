@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { createMemoryHistory } from 'vue-router'
 import App from '../../src/App.vue'
 import { createAppRouter } from '../../src/router'
+import DocumentImportView from '../../src/views/DocumentImportView.vue'
+import DocumentView from '../../src/views/DocumentView.vue'
 import AskView from '../../src/views/AskView.vue'
 import SettingsView from '../../src/views/SettingsView.vue'
 
@@ -27,5 +29,11 @@ describe('路由與導覽', () => {
     const router = createAppRouter(createMemoryHistory())
     expect(router.resolve('/ask').matched[0]?.components?.default).toBe(AskView)
     expect(router.resolve('/settings').matched[0]?.components?.default).toBe(SettingsView)
+  })
+
+  it('/import/documents、/items/3/view 解析到對應元件', () => {
+    const router = createAppRouter(createMemoryHistory())
+    expect(router.resolve('/import/documents').matched[0]?.components?.default).toBe(DocumentImportView)
+    expect(router.resolve('/items/3/view').matched[0]?.components?.default).toBe(DocumentView)
   })
 })

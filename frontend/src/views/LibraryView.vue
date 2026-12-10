@@ -76,6 +76,9 @@ function select(id: number | null): void {
     <section>
       <div class="toolbar">
         <RouterLink to="/import" class="button" data-testid="import-link">匯入錄音</RouterLink>
+        <RouterLink to="/import/documents" class="button" data-testid="import-documents-link"
+          >匯入文件</RouterLink
+        >
       </div>
       <p v-if="store.error" class="error" data-testid="error">{{ store.error }}</p>
       <p v-if="indexError" class="error" data-testid="index-error">{{ indexError }}</p>
@@ -93,6 +96,7 @@ function select(id: number | null): void {
 .toolbar {
   display: flex;
   justify-content: flex-end;
+  gap: 0.5rem;
   margin-bottom: 0.5rem;
 }
 .button {

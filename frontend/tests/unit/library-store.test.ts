@@ -21,6 +21,7 @@ function item(id: number, title: string, categoryId: number) {
   return {
     id,
     kind: 'recording' as const,
+    doc_type: null,
     category_id: categoryId,
     title,
     recorded_at: null,

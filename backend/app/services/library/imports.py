@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Category, Item, ItemFile
 from app.schemas.library import ImportResult, ScanResponse, SourceGroup
+from app.services.documents import doc_imports
 from app.services.library import kb_files, layout, source_scan
 from app.services.library.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.library.kb_location import kb_root
@@ -67,6 +68,7 @@ async def scan(db: AsyncSession, raw_path: str) -> ScanResponse:
                     reason=group.reason,
                     item_id=item.id if item else None,
                     has_srt=group.has_srt,
+                    has_polished_txt=group.has_polished_txt,
                 )
             )
             continue
@@ -84,6 +86,7 @@ async def scan(db: AsyncSession, raw_path: str) -> ScanResponse:
                 reason=None,
                 item_id=item.id if item else None,
                 has_srt=group.has_srt,
+                    has_polished_txt=group.has_polished_txt,
             )
         )
     await db.commit()
@@ -203,6 +206,9 @@ async def import_groups(
 
 async def update_from_source(db: AsyncSession, item_id: int) -> Item:
     """以來源目前的檔案覆寫知識庫內這組檔案;失敗 → 回到更新前(檔案與紀錄)。"""
+    existing_item = await db.get(Item, item_id)
+    if existing_item is not None and existing_item.kind == "document":
+        return await doc_imports.update_document(db, item_id)  # 文件有自己的更新流程(拿同一把鎖)
     async with kb_lock():
         item = await db.get(Item, item_id)
         if item is None or item.kind != "recording":

@@ -69,13 +69,11 @@ function askUpdate(item: Item): void {
         item.kind === 'recording' ? '♪' : '▤'
       }}</span>
       <RouterLink
-        v-if="item.kind === 'recording'"
-        :to="`/items/${item.id}/play`"
+        :to="`/items/${item.id}/${item.kind === 'recording' ? 'play' : 'view'}`"
         class="title"
         data-testid="item-title"
         >{{ item.title }}</RouterLink
       >
-      <span v-else class="title" data-testid="item-title">{{ item.title }}</span>
       <span v-if="item.recorded_at" class="meta" data-testid="item-date">{{
         formatDate(item.recorded_at)
       }}</span>

@@ -3,7 +3,7 @@
 # 🔴 打包版專屬的失敗形態都藏在這裡:開發模式與單元測試完全正常,只有建好的執行檔壞掉。
 #    驗證 MUST 在建好的執行檔上做(scripts/smoke_windows.ps1),不是在原始碼模式。
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 analysis = Analysis(
     ["__main__.py"],
@@ -15,7 +15,11 @@ analysis = Analysis(
         # 打包版啟動時要自己跑 alembic upgrade head,migration 腳本需以檔案形式存在。
         ("alembic", "alembic"),
         ("alembic.ini", "."),
-    ],
+    ]
+    # python-docx 的 Document() 會讀套件內的 templates/default.docx(資料檔,靜態分析看不見)。
+    # pyinstaller-hooks-contrib 的 hook-docx 也會收;這裡明寫,讓依賴不藏在別人的 hook 裡。
+    # 守門:__main__.py --self-test 的 docx 項(在建好的執行檔上跑)。
+    + collect_data_files("docx"),
     # collect_submodules("app") 是「結構性的網」,不是為了某一個模組:
     # PyInstaller 只做靜態分析,任何「執行期才決定模組名」的載入方式都看不見
     # (importlib.import_module("字串")、uvicorn.run("app.main:app") 的字串)。

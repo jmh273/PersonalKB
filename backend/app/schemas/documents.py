@@ -1,0 +1,52 @@
+"""文件匯入與檢視的對外契約(design D10)。欄位與前端 services/documents.ts 是同一份契約的兩側。"""
+
+from typing import Literal
+
+from pydantic import BaseModel
+
+DocTypeName = Literal["pdf", "docx", "txt", "md"]
+
+
+class DocScanRequest(BaseModel):
+    path: str
+
+
+class DocSourceFile(BaseModel):
+    name: str
+    doc_type: DocTypeName
+    status: Literal["new", "imported", "source_updated", "unavailable"]
+    reason: str | None
+    item_id: int | None
+
+
+class DocScanResponse(BaseModel):
+    source_dir: str
+    preselect: str | None
+    files: list[DocSourceFile]
+
+
+class DocImportRequest(BaseModel):
+    source_dir: str
+    names: list[str]
+    category_id: int
+
+
+class DocImportResult(BaseModel):
+    name: str
+    item_id: int | None
+    title: str | None
+    error: str | None
+    warning: str | None
+
+
+class DocLine(BaseModel):
+    no: int
+    text: str
+    page: int | None
+    heading_level: int | None
+
+
+class DocumentRead(BaseModel):
+    doc_type: DocTypeName
+    title: str
+    lines: list[DocLine]

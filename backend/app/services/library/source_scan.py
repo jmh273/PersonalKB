@@ -53,6 +53,10 @@ class GroupInfo:
     def has_srt(self) -> bool:
         return ROLE_POLISHED_SRT in self.files
 
+    @property
+    def has_polished_txt(self) -> bool:
+        return ROLE_POLISHED_TXT in self.files
+
 
 @dataclass
 class NormalizedInput:
@@ -137,7 +141,7 @@ def _is_extended_prefix(prefix: str, lowered_names: set[str]) -> bool:
     return any((extended + marker) in lowered_names for marker in EXTENSION_MARKER_SUFFIXES)
 
 
-def _read_manifest(folder: Path, prefix: str) -> dict[str, object] | None:
+def read_manifest(folder: Path, prefix: str) -> dict[str, object] | None:
     manifest_name = (prefix + MANIFEST_SUFFIX).casefold()
     for entry in os.scandir(folder):
         if entry.name.casefold() == manifest_name and entry.is_file():
@@ -149,7 +153,7 @@ def _read_manifest(folder: Path, prefix: str) -> dict[str, object] | None:
     return None
 
 
-def _manifest_started_at(manifest: dict[str, object] | None) -> datetime | None:
+def manifest_started_at(manifest: dict[str, object] | None) -> datetime | None:
     if manifest is None:
         return None
     raw = manifest.get("started_at")
@@ -177,8 +181,8 @@ def _manifest_duration(manifest: dict[str, object] | None) -> float | None:
 
 
 def _fill_details(folder: Path, group: GroupInfo) -> None:
-    manifest = _read_manifest(folder, group.prefix)
-    started = _manifest_started_at(manifest)
+    manifest = read_manifest(folder, group.prefix)
+    started = manifest_started_at(manifest)
     if started is not None:
         group.recorded_at, group.recorded_at_source = started, "manifest"
     else:

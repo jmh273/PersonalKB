@@ -350,3 +350,135 @@ async def test_key_set_and_only_busy_items_says_indexing_in_progress_not_not_bui
     assert "索引進行中" in response.json()["detail"]
     assert "尚未建立索引" not in response.json()["detail"]
     assert fake_transport.total_calls == 0
+
+
+# --- 階段 4:文件出處(design D8) ---
+
+
+@pytest.fixture
+async def doc_world(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake_transport: FakeTransport
+) -> World:
+    """分類「講義」:三頁 PDF(第 2 頁含「年度預算上限」)與一份 .txt(行 1、空行 2、行 3 含「出差申請流程」)。"""
+    from app.llm.transport import TransportUsage
+    from tests.unit.doc_helpers import import_doc, write_doc
+    from tests.unit.pdf_fixture import cjk_identity_pages_pdf
+
+    fake_transport.vector_fn = keyword_vector(["年度預算上限", "出差申請流程"])
+    fake_transport.embed_input_tokens = EMBED_TOKENS
+    fake_transport.usage = TransportUsage(*ANSWER_USAGE)
+    result = World(client, kb_dir, tmp_path, fake_transport)
+    await client.put("/api/v1/settings/key", json={"key": KEY})
+    category = await new_category(client, "講義")
+    result.categories["講義"] = category
+    pdf = cjk_identity_pages_pdf(["封面與目錄頁面說明文件", "本年度預算上限由財務部門於三月確認", "附錄與參考資料清單說明文件"])
+    write_doc(tmp_path / "docs", "講義.pdf", pdf)
+    write_doc(tmp_path / "docs", "筆記.txt", "會議筆記\n\n出差申請流程在週五截止\n".encode())
+    result.ids["講義"] = await import_doc(client, tmp_path / "docs", "講義.pdf", category)
+    result.ids["筆記"] = await import_doc(client, tmp_path / "docs", "筆記.txt", category)
+    await result.build_index()
+    return result
+
+
+async def test_prompt_marks_the_pdf_page_and_the_source_carries_it(doc_world: World) -> None:
+    doc_world.transport.text = answer_with("上限見[S1]")
+    body = (await doc_world.ask("年度預算上限")).json()
+    prompt = doc_world.transport.generate_calls[-1]["prompt"]
+    assert re.search(r"\[S1\][^\n]*\|位置:第 2 頁\n", prompt)
+    assert body["status"] == "answered"
+    source = body["sources"][0]
+    assert source["item_id"] == doc_world.ids["講義"]
+    assert (source["kind"], source["doc_type"], source["page"], source["timed"], source["start_ms"]) == (
+        "document",
+        "pdf",
+        2,
+        False,
+        None,
+    )
+    assert source["heading_path"] is None
+
+
+async def test_txt_source_carries_the_line_range_and_no_page(doc_world: World) -> None:
+    doc_world.transport.text = answer_with("週五截止[S1]")
+    body = (await doc_world.ask("出差申請流程")).json()
+    prompt = doc_world.transport.generate_calls[-1]["prompt"]
+    assert "|位置:第 1–3 行\n" in prompt
+    source = body["sources"][0]
+    assert source["item_id"] == doc_world.ids["筆記"]
+    assert (source["kind"], source["doc_type"], source["line_from"], source["line_to"], source["page"]) == (
+        "document",
+        "txt",
+        1,
+        3,
+        None,
+    )
+
+
+async def test_recording_source_keeps_its_fields_and_has_null_document_fields(world: World) -> None:
+    world.transport.text = answer_with("[S1]")
+    body = (await world.ask("預算審查", [world.categories["會議"]])).json()
+    source = next(s for s in body["sources"] if s["item_id"] == world.ids["週會"])
+    assert (source["kind"], source["timed"], source["start_ms"]) == ("recording", True, 75500)
+    assert [source[k] for k in ("doc_type", "page", "heading_path", "line_from", "line_to")] == [None] * 5
+
+
+@pytest.fixture
+async def heading_world(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake_transport: FakeTransport
+) -> World:
+    """分類「文件」:docx(第二章 > 2.1 預算,內文「預算下週審查」)與 md(# 甲 > ## 乙,第 2–3 行)。"""
+    import io
+
+    from docx import Document
+
+    from app.llm.transport import TransportUsage
+    from tests.unit.doc_helpers import import_doc, write_doc
+
+    fake_transport.vector_fn = keyword_vector(["預算下週審查", "年度出差核銷"])
+    fake_transport.embed_input_tokens = EMBED_TOKENS
+    fake_transport.usage = TransportUsage(*ANSWER_USAGE)
+    result = World(client, kb_dir, tmp_path, fake_transport)
+    await client.put("/api/v1/settings/key", json={"key": KEY})
+    category = await new_category(client, "文件")
+    document = Document()
+    document.add_heading("第二章", 1)
+    document.add_heading("2.1 預算", 2)
+    document.add_paragraph("預算下週審查")
+    buffer = io.BytesIO()
+    document.save(buffer)
+    write_doc(tmp_path / "docs", "報告.docx", buffer.getvalue())
+    write_doc(tmp_path / "docs", "規定.md", "# 甲\n## 乙\n年度出差核銷規定如下\n".encode())
+    result.ids["報告"] = await import_doc(client, tmp_path / "docs", "報告.docx", category)
+    result.ids["規定"] = await import_doc(client, tmp_path / "docs", "規定.md", category)
+    await result.build_index()
+    return result
+
+
+async def test_docx_source_prompt_and_heading_path(heading_world: World) -> None:
+    heading_world.transport.text = answer_with("下週審查[S1]")
+    body = (await heading_world.ask("預算下週審查")).json()
+    prompt = heading_world.transport.generate_calls[-1]["prompt"]
+    assert "|位置:章節:第二章 > 2.1 預算\n" in prompt
+    source = body["sources"][0]
+    assert source["item_id"] == heading_world.ids["報告"]
+    assert (source["kind"], source["doc_type"], source["heading_path"]) == (
+        "document",
+        "docx",
+        ["第二章", "2.1 預算"],
+    )
+    assert source["page"] is None
+
+
+async def test_md_source_prompt_has_heading_path_and_line_range(heading_world: World) -> None:
+    heading_world.transport.text = answer_with("核銷規定[S1]")
+    body = (await heading_world.ask("年度出差核銷")).json()
+    prompt = heading_world.transport.generate_calls[-1]["prompt"]
+    assert "|位置:章節:甲 > 乙,第 2–3 行\n" in prompt
+    source = body["sources"][0]
+    assert source["item_id"] == heading_world.ids["規定"]
+    assert (source["doc_type"], source["heading_path"], source["line_from"], source["line_to"]) == (
+        "md",
+        ["甲", "乙"],
+        2,
+        3,
+    )

@@ -12,6 +12,8 @@ from httpx import AsyncClient
 from app.database import async_session_factory
 from app.models import ItemIndex
 from app.services.index import jobs
+from tests.unit.doc_helpers import import_doc, import_docs, write_doc
+from tests.unit.pdf_fixture import ascii_pdf, blank_pdf
 from tests.unit.vt_fixture import make_group, new_category
 
 KEY = "k" * 35 + "WXYZ"
@@ -122,3 +124,35 @@ async def test_saving_the_key_retries_only_items_that_failed_for_key_reasons(
     kicks.clear()
     assert (await client.put("/api/v1/settings/key", json={"key": KEY})).status_code == 200
     assert flat(kicks) == sorted(ids[:3])
+
+
+# --- 文件(階段 4):匯入與更新成功才 kick ---
+
+
+async def test_document_import_kicks_only_the_successful_file(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, kicks: list[list[int]]
+) -> None:
+    category_id = await new_category(client, "講義")
+    write_doc(tmp_path / "docs", "a.pdf", ascii_pdf(["Budget review on Wednesday"]))
+    write_doc(tmp_path / "docs", "b.pdf", blank_pdf(2))
+    results = await import_docs(client, tmp_path / "docs", ["a.pdf", "b.pdf"], category_id)
+    a_id = next(int(str(r["item_id"])) for r in results if r["name"] == "a.pdf")
+    assert kicks == [[a_id]]
+
+
+async def test_document_update_kicks_on_success_and_not_on_failure(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, kicks: list[list[int]]
+) -> None:
+    category_id = await new_category(client, "講義")
+    md = write_doc(tmp_path / "docs", "c.md", "舊內容".encode())
+    pdf = write_doc(tmp_path / "docs", "a.pdf", ascii_pdf(["Budget review on Wednesday"]))
+    md_id = await import_doc(client, tmp_path / "docs", "c.md", category_id)
+    pdf_id = await import_doc(client, tmp_path / "docs", "a.pdf", category_id)
+    kicks.clear()
+    md.write_bytes("新內容".encode())
+    assert (await client.post(f"/api/v1/items/{md_id}/update-from-source")).status_code == 200
+    assert kicks == [[md_id]]
+    kicks.clear()
+    pdf.write_bytes(blank_pdf(2))  # 來源變成掃描檔:更新失敗
+    assert (await client.post(f"/api/v1/items/{pdf_id}/update-from-source")).status_code == 409
+    assert kicks == []

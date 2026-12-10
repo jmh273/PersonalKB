@@ -32,6 +32,8 @@ class ItemRead(BaseModel):
     duration_s: float | None
     timed: bool
     source_changed: bool
+    # 文件的格式(由 item_files 的角色推得);錄音為 None。
+    doc_type: Literal["pdf", "docx", "txt", "md"] | None
 
 
 class ItemMove(BaseModel):
@@ -59,6 +61,8 @@ class SourceGroup(BaseModel):
     reason: str | None
     item_id: int | None
     has_srt: bool
+    # 有潤稿 TXT(錄音匯入頁:原因「沒有 MP3」且它為真時,才提供「改用文件匯入」)。
+    has_polished_txt: bool
 
 
 class ScanResponse(BaseModel):

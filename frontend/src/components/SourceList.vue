@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { Source } from '../services/ask'
-import { sourceLink } from '../utils/citations'
+import { sourceLink, sourceLocation } from '../utils/citations'
 import { formatMs } from '../utils/format'
+import SourceAnchor from './SourceAnchor.vue'
 
 defineProps<{ sources: Source[] }>()
 </script>
@@ -9,15 +10,18 @@ defineProps<{ sources: Source[] }>()
 <template>
   <ol class="sources" data-testid="source-list">
     <li v-for="source in sources" :key="source.code" :data-testid="`source-${source.code}`">
-      <RouterLink :to="sourceLink(source)" class="title" data-testid="source-title">{{
+      <SourceAnchor :link="sourceLink(source)" class="title" data-testid="source-title">{{
         source.title
-      }}</RouterLink>
+      }}</SourceAnchor>
       <span
-        v-if="source.timed && source.start_ms !== null"
+        v-if="source.kind === 'recording' && source.timed && source.start_ms !== null"
         class="time"
         data-testid="source-time"
         >{{ formatMs(source.start_ms) }}</span
       >
+      <span v-if="sourceLocation(source)" class="time" data-testid="source-location">{{
+        sourceLocation(source)
+      }}</span>
       <p class="excerpt">{{ source.excerpt }}</p>
     </li>
   </ol>

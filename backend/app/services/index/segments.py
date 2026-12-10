@@ -1,6 +1,6 @@
 """項目 → 段落(design D3):讀知識庫的 TXT/SRT、算來源指紋、重切段寫資料庫。
 
-階段 4 的擴充點:`SEGMENTERS` 依 `items.kind` 選切段器(本階段只有 recording),
+切段器依 `items.kind` 選:錄音走 `segmenter.py`、文件走 `doc_segmenter.py`(從知識庫原檔重新抽取文字)。
 切段器的輸出型別 `SegmentDraft` 已含全部位置欄位。重切段＝刪掉該項目全部段落再插入新的(段落 id 會變,
 舊向量隨之成為孤兒列,補算時丟掉)。
 """
@@ -9,13 +9,16 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 from weakref import WeakKeyDictionary
 
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Category, Item, ItemIndex, Segment
+from app.services.documents.extract import extract_document
+from app.services.documents.model import DocType, ExtractError
+from app.services.index import doc_segmenter
 from app.services.index.embed_text import text_sha256
 from app.services.index.segmenter import (
     OVERLAP_SENTENCES,
@@ -56,8 +59,21 @@ class SourceError(Exception):
         super().__init__(message)
 
 
+def segmenter_of(item: Item) -> str:
+    """這個項目目前該用的切段器名稱(含版本);文件依格式。呼叫時才讀常數,改版後既有項目即過期。"""
+    if item.kind == "document" and item.doc_type is not None:
+        return doc_segmenter.segmenter_name(cast(DocType, item.doc_type))
+    return SEGMENTER
+
+
 def source_fingerprint(item: Item) -> str:
-    """`sha256("{txt_sha}|{srt_sha 或空字串}|{timed}")`,取自 item_files.sha256 與 items.timed。"""
+    """錄音:`sha256("{txt_sha}|{srt_sha 或空字串}|{timed}")`,取自 item_files.sha256 與 items.timed。
+
+    文件:`sha256("doc|{原檔 sha256}")`(切段器版本不在指紋裡,它由 `item_index.segmenter` 單獨比對)。
+    """
+    if item.kind == "document":
+        raw = f"doc|{item.files[0].sha256 if item.files else ''}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
     shas = {f.role: f.sha256 for f in item.files}
     raw = f"{shas.get(ROLE_POLISHED_TXT, '')}|{shas.get(ROLE_POLISHED_SRT, '')}|{bool(item.timed)}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -72,10 +88,25 @@ async def _read(path_name: str, path: Path) -> bytes:
         raise SourceError(ERROR_SOURCE_UNREADABLE, f"無法讀取檔案 {path_name}:{exc.strerror or exc}") from exc
 
 
+async def _draft_document(item: Item, category_name: str) -> list[SegmentDraft]:
+    doc_type = item.doc_type
+    if doc_type is None or not item.files:
+        return []
+    path = layout.item_file_path(category_name, item.title, item.files[0].role)
+    raw = await _read(path.name, path)
+    try:
+        extracted = await asyncio.to_thread(extract_document, raw, cast(DocType, doc_type))
+    except ExtractError as exc:
+        raise SourceError(ERROR_SOURCE_UNREADABLE, f"{path.name}:{exc.reason}") from exc
+    return doc_segmenter.segment_document(extracted, doc_segmenter.DOC_TARGET_CHARS)
+
+
 async def draft_segments(item: Item, category_name: str) -> list[SegmentDraft]:
-    """讀 TXT(與 timed 項目的 SRT)切成段落草稿;讀不到丟 SourceError(訊息含檔名)。"""
+    """錄音:讀 TXT(與 timed 項目的 SRT)切成段落草稿;文件:讀原檔抽取後切段。讀不到丟 SourceError(訊息含檔名)。"""
+    if item.kind == "document":
+        return await _draft_document(item, category_name)
     if item.kind != "recording":
-        return []  # 階段 4 才有文件的切段器
+        return []
     txt_path = layout.item_file_path(category_name, item.title, ROLE_POLISHED_TXT)
     raw = await _read(txt_path.name, txt_path)
     try:
@@ -97,7 +128,7 @@ async def draft_segments(item: Item, category_name: str) -> list[SegmentDraft]:
 def needs_resegment(item: Item, index_row: ItemIndex | None) -> bool:
     return (
         index_row is None
-        or index_row.segmenter != SEGMENTER
+        or index_row.segmenter != segmenter_of(item)
         or index_row.source_sha256 != source_fingerprint(item)
     )
 
@@ -162,9 +193,9 @@ async def _ensure_segments(db: AsyncSession, item_id: int, verify_source: bool) 
             )
         )
     if index_row is None:
-        index_row = ItemIndex(item_id=item_id, segmenter=SEGMENTER, source_sha256="")
+        index_row = ItemIndex(item_id=item_id, segmenter=segmenter_of(item), source_sha256="")
         db.add(index_row)
-    index_row.segmenter = SEGMENTER
+    index_row.segmenter = segmenter_of(item)
     index_row.source_sha256 = source_fingerprint(item)
     index_row.error_code = None
     index_row.error_message = None

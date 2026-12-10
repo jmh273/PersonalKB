@@ -214,33 +214,74 @@ def serve() -> int:
     return 0
 
 
+def _check_numpy() -> str:
+    from app.services.index import vector_store
+
+    vector_store.float16_roundtrip_check()
+    return "numpy float16 round trip ok"
+
+
+def _check_dpapi() -> str:
+    from app.llm import secrets
+
+    probe = "self-test-key-0123456789"
+    if secrets.unprotect_key(secrets.protect_key(probe)) != probe:
+        raise AssertionError("DPAPI round trip returned a different value")
+    return "DPAPI round trip ok"
+
+
+def _check_sdk() -> str:
+    from app.llm.transport import sdk_version
+
+    return "google-genai " + sdk_version() + " loaded"
+
+
+def _check_pdf() -> str:
+    from app.services.documents.extract_pdf import extract_pdf
+    from app.services.documents.selftest_pdf import SELFTEST_PDF, SELFTEST_TEXT
+
+    text = "".join("".join(line.text.split()) for line in extract_pdf(SELFTEST_PDF).lines)
+    if text != SELFTEST_TEXT:
+        raise AssertionError(f"extracted {text!r}, expected {SELFTEST_TEXT!r}")
+    return "PDF extraction ok"
+
+
+def _check_docx() -> str:
+    import io
+
+    from docx import Document
+
+    from app.services.documents.extract_docx import extract_docx
+
+    document = Document()  # 讀套件內的 templates/default.docx:打包時漏收資料檔會在這裡失敗
+    document.add_heading("自測", 1)
+    table = document.add_table(rows=2, cols=2)
+    for row, cells in enumerate((("a", "b"), ("c", "d"))):
+        for column, text in enumerate(cells):
+            table.cell(row, column).text = text
+    buffer = io.BytesIO()
+    document.save(buffer)
+    lines = [line.text for line in extract_docx(buffer.getvalue()).lines]
+    if lines != ["自測", "a | b", "c | d"]:
+        raise AssertionError(f"read back {lines!r}")
+    return "docx round trip ok"
+
+
 def self_test() -> int:
     """打包版自測:在建好的執行檔上跑,抓「原始碼模式與單元測試看不見」的原生庫缺陷。
 
-    ① numpy float16 向量存取來回 ② Windows DPAPI 加解密來回 ③ Gemini SDK 可載入。
+    ① numpy float16 向量存取來回 ② Windows DPAPI 加解密來回 ③ Gemini SDK 可載入
+    ④ 內建中文 PDF 抽字(pypdf) ⑤ python-docx 寫入再讀回(證明 lxml 與範本 default.docx 在凍結後都在)。
     不需要網路、不碰資料庫與知識庫。全過印 `self-test ok`、退出 0;任一失敗印原因、退出 1。
     """
-
-    def check_numpy() -> str:
-        from app.services.index import vector_store
-
-        vector_store.float16_roundtrip_check()
-        return "numpy float16 round trip ok"
-
-    def check_dpapi() -> str:
-        from app.llm import secrets
-
-        probe = "self-test-key-0123456789"
-        if secrets.unprotect_key(secrets.protect_key(probe)) != probe:
-            raise AssertionError("DPAPI round trip returned a different value")
-        return "DPAPI round trip ok"
-
-    def check_sdk() -> str:
-        from app.llm.transport import sdk_version
-
-        return "google-genai " + sdk_version() + " loaded"
-
-    for name, step in (("numpy", check_numpy), ("DPAPI", check_dpapi), ("google-genai", check_sdk)):
+    steps = (
+        ("numpy", _check_numpy),
+        ("DPAPI", _check_dpapi),
+        ("google-genai", _check_sdk),
+        ("PDF", _check_pdf),
+        ("docx", _check_docx),
+    )
+    for name, step in steps:
         try:
             print(step())
         except Exception as exc:  # noqa: BLE001 - 任何失敗都要指名是哪一步
@@ -256,7 +297,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 為每個「靜態分析看不見的相依」(字串 import、原生庫、執行期才決定的模組名)再加一個類似的
     # 自測旗標,在建好的執行檔上跑 —— 原始碼模式與單元測試永遠看不見那一類缺陷。
     parser.add_argument("--health-check", action="store_true")
-    # 打包版自測旗標(numpy、DPAPI、Gemini SDK;design D16):app.spec 要求「加了有原生庫的套件時加一個」。
+    # 打包版自測旗標(numpy、DPAPI、Gemini SDK、PDF 抽字、docx;design D16、D13):app.spec 要求「加了有原生庫的套件時加一個」。
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
 

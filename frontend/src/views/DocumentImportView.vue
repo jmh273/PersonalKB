@@ -1,0 +1,220 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
+import { importDocuments, scanDocuments } from '../services/documents'
+import type { DocImportResult, DocScanResult, DocSourceFile } from '../services/documents'
+import { getLastDocumentPath, setLastDocumentPath } from '../services/prefs'
+import { useLibraryStore } from '../stores/library'
+
+const store = useLibraryStore()
+const route = useRoute()
+
+function queryPath(): string | null {
+  const raw = route.query.path
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return value ? value : null
+}
+
+const fromQuery = queryPath()
+const path = ref(fromQuery ?? getLastDocumentPath())
+const scan = ref<DocScanResult | null>(null)
+const selected = ref<Set<string>>(new Set())
+const categoryId = ref<number | ''>('')
+const newCategory = ref('')
+const results = ref<DocImportResult[]>([])
+const localError = ref('')
+const hint = ref('')
+const pendingUpdate = ref<DocSourceFile | null>(null)
+const busy = ref(false)
+
+const error = computed(() => localError.value || store.error)
+
+onMounted(async () => {
+  await store.loadCategories().catch((e: unknown) => {
+    localError.value = e instanceof Error ? e.message : String(e)
+  })
+  // 從錄音匯入頁帶路徑進來:自動讀取一次
+  if (fromQuery) await read()
+})
+
+async function runScan(preselect: boolean): Promise<boolean> {
+  try {
+    const result = await scanDocuments(path.value)
+    scan.value = result
+    localError.value = ''
+    const importable = new Set(result.files.filter((f) => f.status === 'new').map((f) => f.name))
+    if (preselect) {
+      selected.value = new Set(
+        result.preselect !== null && importable.has(result.preselect) ? [result.preselect] : [],
+      )
+    } else {
+      // 重新讀取後只保留仍可匯入的勾選
+      selected.value = new Set([...selected.value].filter((n) => importable.has(n)))
+    }
+    return true
+  } catch (e) {
+    scan.value = null
+    selected.value = new Set()
+    localError.value = e instanceof Error ? e.message : String(e)
+    return false
+  }
+}
+
+async function read(): Promise<void> {
+  results.value = []
+  hint.value = ''
+  const ok = await runScan(true)
+  // 讀取成功才記住路徑
+  if (ok) setLastDocumentPath(path.value.trim())
+}
+
+function toggle(name: string, checked: boolean): void {
+  const next = new Set(selected.value)
+  if (checked) next.add(name)
+  else next.delete(name)
+  selected.value = next
+}
+
+async function doImport(): Promise<void> {
+  hint.value = ''
+  const current = scan.value
+  if (!current || selected.value.size === 0) return
+  let targetId: number | null = categoryId.value === '' ? null : categoryId.value
+  const name = newCategory.value.trim()
+  if (name) {
+    const created = await store.addCategory(name)
+    if (!created) return
+    targetId = created.id
+    categoryId.value = created.id
+    newCategory.value = ''
+  }
+  if (targetId === null) {
+    hint.value = '請選擇分類'
+    return
+  }
+  busy.value = true
+  try {
+    results.value = await importDocuments(current.source_dir, [...selected.value], targetId)
+    localError.value = ''
+    await store.loadCategories()
+    await runScan(false)
+  } catch (e) {
+    localError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function confirmUpdate(): Promise<void> {
+  const file = pendingUpdate.value
+  pendingUpdate.value = null
+  if (!file || file.item_id === null) return
+  const updated = await store.updateItem(file.item_id)
+  if (updated) await runScan(false)
+}
+</script>
+
+<template>
+  <div class="import">
+    <form class="path" @submit.prevent="read">
+      <input v-model="path" data-testid="path-input" size="60" />
+      <button type="submit" data-testid="read-btn">讀取</button>
+    </form>
+
+    <ul v-if="scan" class="files">
+      <li v-for="file in scan.files" :key="file.name" :data-testid="`file-${file.name}`">
+        <input
+          type="checkbox"
+          data-testid="file-check"
+          :checked="selected.has(file.name)"
+          :disabled="file.status !== 'new'"
+          @change="toggle(file.name, ($event.target as HTMLInputElement).checked)"
+        />
+        <span class="name">{{ file.name }}</span>
+        <span v-if="file.status === 'imported'" class="status" data-testid="status">已匯入</span>
+        <template v-else-if="file.status === 'source_updated'">
+          <span class="status" data-testid="status">來源已更新</span>
+          <button type="button" data-testid="file-update" @click="pendingUpdate = file">更新</button>
+        </template>
+        <span v-else-if="file.status === 'unavailable'" class="status" data-testid="status">{{
+          file.reason
+        }}</span>
+      </li>
+    </ul>
+
+    <div v-if="scan" class="target">
+      <select v-model="categoryId" data-testid="category-select">
+        <option value="">分類</option>
+        <option v-for="category in store.categories" :key="category.id" :value="category.id">
+          {{ category.name }}
+        </option>
+      </select>
+      <input v-model="newCategory" data-testid="new-category" placeholder="新分類" />
+      <button
+        type="button"
+        data-testid="import-btn"
+        :disabled="busy || selected.size === 0"
+        @click="doImport"
+      >
+        {{ busy ? '匯入中…' : '匯入' }}
+      </button>
+    </div>
+    <p v-if="hint" class="error" data-testid="hint">{{ hint }}</p>
+
+    <ul v-if="results.length" class="results">
+      <li v-for="result in results" :key="result.name" :data-testid="`result-${result.name}`">
+        <span class="name">{{ result.name }}</span>
+        <span v-if="result.error" class="error" data-testid="result-error">{{ result.error }}</span>
+        <span v-if="result.warning" class="warning" data-testid="result-warning">{{
+          result.warning
+        }}</span>
+      </li>
+    </ul>
+
+    <p v-if="error" class="error" data-testid="error">{{ error }}</p>
+
+    <ConfirmDialog
+      v-if="pendingUpdate"
+      :target="pendingUpdate.name"
+      confirm-label="更新"
+      @confirm="confirmUpdate"
+      @cancel="pendingUpdate = null"
+    />
+  </div>
+</template>
+
+<style scoped>
+.path {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+.path input {
+  flex: 1;
+}
+.files,
+.results {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 1rem;
+}
+.files li,
+.results li {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.25rem 0;
+}
+.status {
+  color: #6b7280;
+}
+.warning {
+  color: #9a6700;
+}
+.target {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+</style>

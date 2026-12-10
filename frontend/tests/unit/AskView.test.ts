@@ -26,6 +26,12 @@ function src(over: Partial<Source> & { code: number }): Source {
     start_ms: 75500,
     end_ms: 80000,
     excerpt: `摘錄${over.code}`,
+    kind: 'recording',
+    doc_type: null,
+    page: null,
+    heading_path: null,
+    line_from: null,
+    line_to: null,
     ...over,
   }
 }
@@ -191,5 +197,59 @@ describe('AskView 結果', () => {
     m.ask.mockResolvedValueOnce(result())
     await submit(wrapper)
     expect(wrapper.find('[data-testid="error"]').exists()).toBe(false)
+  })
+})
+
+describe('AskView 文件出處', () => {
+  const docResult = () =>
+    result({
+      answer: '上限[S1]議程[S2]章節[S3]錄音[S4]。',
+      sources: [
+        src({ code: 1, kind: 'document', doc_type: 'pdf', item_id: 7, page: 7, timed: false, start_ms: null }),
+        src({ code: 2, kind: 'document', doc_type: 'txt', item_id: 8, line_from: 12, line_to: 18, timed: false, start_ms: null }),
+        src({ code: 3, kind: 'document', doc_type: 'docx', item_id: 9, heading_path: [], line_from: 4, line_to: 6, timed: false, start_ms: null }),
+        src({ code: 4 }),
+      ],
+    })
+
+  it('PDF 出處:顯示「第 7 頁」,連結是新分頁的 <a>,本文代號同一個 href', async () => {
+    m.ask.mockResolvedValue(docResult())
+    const wrapper = await mountView()
+    await submit(wrapper)
+    const li = wrapper.get('[data-testid="source-1"]')
+    expect(li.get('[data-testid="source-location"]').text()).toBe('第 7 頁')
+    const title = li.get('[data-testid="source-title"]')
+    expect(title.element.tagName).toBe('A')
+    expect(title.classes()).not.toContain('rl')
+    expect(title.attributes('href')).toBe('/api/v1/items/7/original#page=7')
+    expect(title.attributes('href')!.endsWith('#page=7')).toBe(true)
+    expect(title.attributes('target')).toBe('_blank')
+    const code = wrapper.get('[data-testid="code-S1"]')
+    expect(code.element.tagName).toBe('A')
+    expect(code.attributes('href')).toBe('/api/v1/items/7/original#page=7')
+    expect(code.attributes('target')).toBe('_blank')
+    expect(li.find('[data-testid="source-time"]').exists()).toBe(false)
+  })
+
+  it('txt 出處:RouterLink 的 to 為檢視頁與行號,顯示「第 12–18 行」', async () => {
+    m.ask.mockResolvedValue(docResult())
+    const wrapper = await mountView()
+    await submit(wrapper)
+    const li = wrapper.get('[data-testid="source-2"]')
+    expect(li.get('[data-testid="source-location"]').text()).toBe('第 12–18 行')
+    expect(JSON.parse(li.get('[data-testid="source-title"]').attributes('data-to')!)).toEqual({
+      path: '/items/8/view',
+      query: { from: '12', to: '18' },
+    })
+  })
+
+  it('docx 標題路徑為空 → 沒有位置元素;錄音出處照舊顯示時間', async () => {
+    m.ask.mockResolvedValue(docResult())
+    const wrapper = await mountView()
+    await submit(wrapper)
+    expect(wrapper.find('[data-testid="source-3"] [data-testid="source-location"]').exists()).toBe(false)
+    const rec = wrapper.get('[data-testid="source-4"]')
+    expect(rec.get('[data-testid="source-time"]').text()).toBe('1:15')
+    expect(rec.find('[data-testid="source-location"]').exists()).toBe(false)
   })
 })

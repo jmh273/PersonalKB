@@ -14,6 +14,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from app.services.library.roles import doc_type_of
+
 
 class Base(DeclarativeBase):
     pass
@@ -65,6 +67,15 @@ class Item(Base):
     files: Mapped[list["ItemFile"]] = relationship(
         back_populates="item", cascade="all, delete-orphan", lazy="selectin"
     )
+
+    @property
+    def doc_type(self) -> str | None:
+        """文件的格式('pdf'/'docx'/'txt'/'md'),由 item_files 的文件角色推得(不存欄位,design D2);錄音為 None。"""
+        for file in self.files:
+            found = doc_type_of(file.role)
+            if found is not None:
+                return found
+        return None
 
 
 class ItemFile(Base):

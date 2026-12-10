@@ -18,6 +18,12 @@ const source: Source = {
   start_ms: 75500,
   end_ms: 80000,
   excerpt: '預算',
+  kind: 'recording',
+  doc_type: null,
+  page: null,
+  heading_path: null,
+  line_from: null,
+  line_to: null,
 }
 
 function render(answer: string, sources: Source[]) {

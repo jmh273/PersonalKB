@@ -19,6 +19,13 @@ class SourceRead(BaseModel):
     start_ms: int | None
     end_ms: int | None
     excerpt: str
+    # 文件位置(design D8):錄音的文件欄位為 null。
+    kind: Literal["recording", "document"]
+    doc_type: Literal["pdf", "docx", "txt", "md"] | None
+    page: int | None
+    heading_path: list[str] | None
+    line_from: int | None
+    line_to: int | None
 
 
 class AskResult(BaseModel):

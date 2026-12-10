@@ -6,8 +6,9 @@
   ASCII-only on purpose: Windows PowerShell 5.1 reads a script without a BOM using the system ANSI code
   page, so any non-ASCII byte here can break parsing. The explanation lives in the windows-release skill.
 
-  Stage Version: run "<exe> --self-test" first (numpy float16 round trip, DPAPI round trip, Gemini SDK import;
-                 it needs no network and touches no data), then "<exe> --health-check" and compare its output
+  Stage Version: run "<exe> --self-test" first (numpy float16 round trip, DPAPI round trip, Gemini SDK import,
+                 PDF text extraction from a built-in Chinese PDF, python-docx write-and-read-back which proves lxml
+                 and the default.docx template; it needs no network and touches no data), then "<exe> --health-check" and compare its output
                  with "<slug> <ExpectedVersion>". Native libraries that fail to load only in a frozen bundle are
                  invisible to source mode and unit tests, so this runs on the built executable.
   Stage Server : start the exe on a random free port with a throw-away data directory, wait for the health
@@ -18,6 +19,10 @@
                  also proves that the default knowledge base location is writable in a frozen bundle.
                  Then it PATCHes the setting text_model and reads it back, which proves that migration 0003
                  (the settings table) ran in the bundle.
+                 Finally it imports a document: it writes an ASCII "smoke-doc.txt" (alpha line, blank line, beta line)
+                 into a folder of the throw-away data directory, scans it, imports it into the smoke category and
+                 reads the document back (3 lines, the first one "alpha line"). That proves pypdf, python-docx and
+                 the document routes are present in the bundle and the document path works end to end.
   Stage All    : Version, then Server (default).
 
   Exit codes (the message always starts with a tag that names the failing part):
@@ -26,7 +31,8 @@
     10  [SMOKE-VERSION]  --health-check exited with a non-zero code
     11  [SMOKE-VERSION]  version mismatch (health-check output or health endpoint)
     12  [SMOKE-START]    the server exited early or never became healthy
-    13  [SMOKE-DATA]     creating a category, reading it back, its folder, or the settings write-and-read-back failed
+    13  [SMOKE-DATA]     creating a category, reading it back, its folder, the settings write-and-read-back, or the
+                        document scan/import/read-back failed
     14  [SMOKE-SELFTEST] --self-test exited with a non-zero code or did not print "self-test ok"
     20  [SMOKE-ERROR]    unexpected error in this script
 
@@ -190,6 +196,34 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
             throw (New-SmokeError 13 ("[SMOKE-DATA] settings read-back returned text_model '" + $settingsBack.text_model + "'"))
         }
         Write-Host "[SMOKE-DATA] ok: setting text_model written and read back"
+
+        # Document import: write a tiny ASCII text file, scan it, import it, read it back. The source folder is
+        # inside the throw-away data directory but outside the knowledge base folder.
+        $docDir = Join-Path $dataDir "smoke-docsrc"
+        New-Item -ItemType Directory -Force -Path $docDir | Out-Null
+        $docName = "smoke-doc.txt"
+        $docPath = Join-Path $docDir $docName
+        [System.IO.File]::WriteAllBytes($docPath, [System.Text.Encoding]::ASCII.GetBytes("alpha line`r`n`r`nbeta line`r`n"))
+        try {
+            $docScan = Invoke-RestMethod -Uri ($base + $ApiBase + "/imports/documents/scan") -Method Post -ContentType "application/json" -Body (@{ path = $docPath } | ConvertTo-Json -Compress) -TimeoutSec 20
+            $docEntry = @($docScan.files | Where-Object { $_.name -eq $docName })
+            if ($docEntry.Count -ne 1 -or $docEntry[0].status -ne "new") {
+                throw "the scan did not list $docName as new"
+            }
+            $importBody = @{ source_dir = $docScan.source_dir; names = @($docName); category_id = $created.id } | ConvertTo-Json -Compress
+            $imported = @(Invoke-RestMethod -Uri ($base + $ApiBase + "/imports/documents/") -Method Post -ContentType "application/json" -Body $importBody -TimeoutSec 30)
+            if ($imported.Count -ne 1 -or $imported[0].error -or $null -eq $imported[0].item_id) {
+                throw ("the import failed: " + ($imported | ConvertTo-Json -Compress))
+            }
+            $docRead = Invoke-RestMethod -Uri ($base + $ApiBase + "/items/" + $imported[0].item_id + "/document") -TimeoutSec 20
+        } catch {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the document scan, import or read-back failed (are pypdf, python-docx and the document routes in this bundle?): " + $_.Exception.Message))
+        }
+        $docLines = @($docRead.lines)
+        if ($docLines.Count -ne 3 -or $docLines[0].text -ne "alpha line") {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the document read-back has " + $docLines.Count + " lines or a wrong first line"))
+        }
+        Write-Host "[SMOKE-DATA] ok: document imported and read back (3 lines)"
     }
     finally {
         if ($null -ne $process -and -not $process.HasExited) {

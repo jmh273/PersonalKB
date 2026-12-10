@@ -5,7 +5,7 @@ from pathlib import Path
 
 from app.services.library.kb_location import kb_root
 from app.services.library.names import name_key
-from app.services.library.roles import PKB_TMP_SUFFIX, ROLE_SUFFIX, title_of_file
+from app.services.library.roles import ALL_ROLE_SUFFIX, PKB_TMP_SUFFIX, title_of_file
 
 
 def category_dir(category_name: str) -> Path:
@@ -13,7 +13,7 @@ def category_dir(category_name: str) -> Path:
 
 
 def item_file_path(category_name: str, title: str, role: str) -> Path:
-    return category_dir(category_name) / (title + ROLE_SUFFIX[role])
+    return category_dir(category_name) / (title + ALL_ROLE_SUFFIX[role])
 
 
 def temp_path(path: Path) -> Path:
