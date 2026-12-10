@@ -139,7 +139,7 @@ app/routers/ settings.py、usage.py、index.py、ask.py
   3. 現有 `vectors\` → `vectors.prev-<8 碼>\`(`os.replace`),暫存 → `vectors\`;第二步失敗就把 prev 改回。
   4. 成功後刪 prev 與殘留的 `vectors.staging-*`;刪不掉只警告。
 - 每個寫入原語進場先確認目的地在 `kb_root()/.index` 之內(用階段 2 的 `kb_location.is_inside`),不在就丟錯不寫 — 與階段 2 `kb_files._require_inside` 同一層級的執行期檢查。
-- 回復 `recover()`:`vectors\` 不存在而有 `vectors.prev-*` → 把最新的一個改回 `vectors\`;另刪殘留的 `vectors.staging-*`。`__main__.serve()` 在階段 2 的 `kb_files.recover()` 之後呼叫;失敗只印 stderr、不阻止啟動。
+- 回復 `recover()`:`vectors\` 不存在而有 `vectors.prev-*` → 把最新的一個改回 `vectors\`;另刪殘留的 `vectors.staging-*`。`__main__.serve()` 在 migration 與「載入知識庫位置覆寫」之後、與階段 2 的 `kb_files.recover()` 並列呼叫(主 session 2026-12-10 裁定:覆寫先載入,因回復都用 `kb_root()`);失敗只印 stderr、不阻止啟動。
 - 為什麼 `.index` 的寫入不放進階段 2 的 `kb_files.py`:`kb_files` 的原語是「分類資料夾＋角色檔＋改名日誌」,向量檔是整個資料夾換名的另一種協定;分開成第二個白名單檔,各自的執行期檢查範圍更窄(`vector_store` 只能寫 `.index` 內)。代價是掃描守門白名單多一項(D13)。
 - 為什麼不寫進資料庫(BLOB):探索文件與使用者裁定把向量放 `.index\`、可刪掉重建;資料庫在執行期資料目錄,換知識庫位置時向量應跟著知識庫走。
 
@@ -264,7 +264,7 @@ Source     = {code, item_id, title, category_name, timed: boolean,
 
 - `pyproject.toml` 加 `numpy`、`google-genai`(版本由 `uv add` 當下決定,記在 `uv.lock`);ReplyMocs 用 `numpy>=2.4.6`、`google-genai>=3.8.0` 可作下界參考。
 - `__main__.py --self-test`:① `numpy` float16 `np.save`/`np.load` 來回(暫存目錄);② DPAPI `protect`/`unprotect` 來回;③ `import google.genai`。全過印 `self-test ok` 退出 0,任一失敗印原因退出非 0。不需要網路、不碰資料庫與知識庫。
-- `scripts/smoke_windows.ps1` 的 Version 段在 `--health-check` 之後跑 `--self-test`,失敗 → `[SMOKE-SELFTEST]`、退出碼 14;Server 段在階段 2 的分類建立再讀回之後,加 `PATCH /api/v1/settings/ {"text_model":"smoke-model"}` → `GET` 讀回相符(證明 migration `0003` 在打包版有跑),失敗歸 `[SMOKE-DATA]` 13。`release.yml` 呼叫方式不變。
+- `scripts/smoke_windows.ps1` 的 Version 段先跑 `--self-test`,失敗 → `[SMOKE-SELFTEST]`、退出碼 14,通過後再跑 `--health-check` 比對版號(主 session 2026-12-10 裁定:self-test 先於 health-check,因 app 頂層 import numpy,反序時缺 numpy 會先紅在 health-check 退出碼 10);Server 段在階段 2 的分類建立再讀回之後,加 `PATCH /api/v1/settings/ {"text_model":"smoke-model"}` → `GET` 讀回相符(證明 migration `0003` 在打包版有跑),失敗歸 `[SMOKE-DATA]` 13。`release.yml` 呼叫方式不變。
 - `app.spec`:`numpy` 有 PyInstaller 內建 hook;是否需要 `collect_data_files`/`collect_dynamic_libs` 由自測決定,不預先加。
 
 ## 對階段 2 的依賴

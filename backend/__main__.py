@@ -125,6 +125,33 @@ def recover_knowledge_base() -> None:
         print(f"[kb recover] {problem}", file=sys.stderr)
 
 
+def load_kb_dir_override() -> None:
+    """把設定頁存的知識庫位置載入行程內覆寫值(design D12);失敗只印到 stderr,不中斷啟動。"""
+    import sys
+
+    from app.services import settings as settings_service
+
+    try:
+        settings_service.load_kb_dir_override()
+    except Exception as exc:  # noqa: BLE001 - 讀不到就用環境設定或預設位置
+        print(f"[kb dir] failed to load the saved location: {exc}", file=sys.stderr)
+
+
+def recover_vector_store() -> None:
+    """完成上次程式在換名途中結束留下的向量資料夾(design D5);失敗只印到 stderr,不中斷啟動。"""
+    import sys
+
+    from app.services.index import vector_store
+
+    try:
+        problems = vector_store.recover()
+    except Exception as exc:  # noqa: BLE001 - 向量檔可以重算,不因回復失敗而擋住啟動
+        print(f"[index recover] failed: {exc}", file=sys.stderr)
+        return
+    for problem in problems:
+        print(f"[index recover] {problem}", file=sys.stderr)
+
+
 def take_startup_snapshot() -> None:
     """server 模式:在資料庫升級**之前**留一份快照(同時是每次更新前的備份)。
 
@@ -176,12 +203,50 @@ def serve() -> int:
     if mode is Mode.SERVER:
         take_startup_snapshot()
     upgrade_database_if_present()
+    load_kb_dir_override()
     recover_knowledge_base()
+    recover_vector_store()
     # server 模式一律不開瀏覽器:伺服器上沒有人在看螢幕。
     if mode is not Mode.SERVER:
         schedule_browser_open(port)
 
     uvicorn.run("app.main:app", host=host, port=port)
+    return 0
+
+
+def self_test() -> int:
+    """打包版自測:在建好的執行檔上跑,抓「原始碼模式與單元測試看不見」的原生庫缺陷。
+
+    ① numpy float16 向量存取來回 ② Windows DPAPI 加解密來回 ③ Gemini SDK 可載入。
+    不需要網路、不碰資料庫與知識庫。全過印 `self-test ok`、退出 0;任一失敗印原因、退出 1。
+    """
+
+    def check_numpy() -> str:
+        from app.services.index import vector_store
+
+        vector_store.float16_roundtrip_check()
+        return "numpy float16 round trip ok"
+
+    def check_dpapi() -> str:
+        from app.llm import secrets
+
+        probe = "self-test-key-0123456789"
+        if secrets.unprotect_key(secrets.protect_key(probe)) != probe:
+            raise AssertionError("DPAPI round trip returned a different value")
+        return "DPAPI round trip ok"
+
+    def check_sdk() -> str:
+        from app.llm.transport import sdk_version
+
+        return "google-genai " + sdk_version() + " loaded"
+
+    for name, step in (("numpy", check_numpy), ("DPAPI", check_dpapi), ("google-genai", check_sdk)):
+        try:
+            print(step())
+        except Exception as exc:  # noqa: BLE001 - 任何失敗都要指名是哪一步
+            print(f"self-test FAILED at {name}: {type(exc).__name__}: {exc}")
+            return 1
+    print("self-test ok")
     return 0
 
 
@@ -191,6 +256,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 為每個「靜態分析看不見的相依」(字串 import、原生庫、執行期才決定的模組名)再加一個類似的
     # 自測旗標,在建好的執行檔上跑 —— 原始碼模式與單元測試永遠看不見那一類缺陷。
     parser.add_argument("--health-check", action="store_true")
+    # 打包版自測旗標(numpy、DPAPI、Gemini SDK;design D16):app.spec 要求「加了有原生庫的套件時加一個」。
+    parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
 
     if args.health_check:
@@ -199,6 +266,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         assert app is not None
         print(APP_SLUG, VERSION)
         return 0
+
+    if args.self_test:
+        return self_test()
 
     return serve()
 

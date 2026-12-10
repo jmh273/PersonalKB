@@ -6,6 +6,7 @@
 
 import ast
 import importlib.util
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
@@ -131,3 +132,96 @@ def test_server_mode_without_a_mount_exits_2(
 def test_port_override_falls_back_to_the_default(raw: str, expected: int | None) -> None:
     entry = _load_entrypoint()
     assert entry.resolve_port(raw) == (expected if expected is not None else entry.DEFAULT_PORT)
+
+
+def test_serve_orders_upgrade_override_kb_recover_vector_recover_then_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 設定頁的知識庫位置(存在資料庫,所以在 migration 之後)要先於兩個回復載入:回復都用 kb_root() 判斷路徑。
+    from app.services import settings as settings_service
+    from app.services.index import vector_store
+    from app.services.library import kb_files
+
+    entry = _load_entrypoint()
+    calls: list[str] = []
+
+    def recording(name: str, result: list[str] | None = None) -> Callable[[], list[str] | None]:
+        def call() -> list[str] | None:
+            calls.append(name)
+            return result
+
+        return call
+
+    monkeypatch.setattr(entry, "upgrade_database_if_present", recording("upgrade"))
+    monkeypatch.setattr(kb_files, "recover", recording("kb_files.recover", []))
+    monkeypatch.setattr(settings_service, "load_kb_dir_override", recording("load_override"))
+    monkeypatch.setattr(vector_store, "recover", recording("vector_store.recover", []))
+    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: calls.append("run"))
+    monkeypatch.setattr(entry, "schedule_browser_open", lambda _port: False)
+    assert entry.serve() == 0
+    assert calls == ["upgrade", "load_override", "kb_files.recover", "vector_store.recover", "run"]
+
+
+def test_a_failing_vector_recover_does_not_block_startup(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from app.services.index import vector_store
+
+    def boom() -> list[str]:
+        raise RuntimeError("index exploded")
+
+    entry = _load_entrypoint()
+    ran: list[str] = []
+    monkeypatch.setattr(entry, "upgrade_database_if_present", lambda: None)
+    monkeypatch.setattr(vector_store, "recover", boom)
+    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: ran.append("run"))
+    monkeypatch.setattr(entry, "schedule_browser_open", lambda _port: False)
+    assert entry.serve() == 0
+    assert ran == ["run"]
+    assert "index exploded" in capsys.readouterr().err
+
+
+def test_a_failing_override_load_does_not_block_startup(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from app.services import settings as settings_service
+
+    def boom() -> None:
+        raise RuntimeError("settings exploded")
+
+    entry = _load_entrypoint()
+    ran: list[str] = []
+    monkeypatch.setattr(entry, "upgrade_database_if_present", lambda: None)
+    monkeypatch.setattr(settings_service, "load_kb_dir_override", boom)
+    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: ran.append("run"))
+    monkeypatch.setattr(entry, "schedule_browser_open", lambda _port: False)
+    assert entry.serve() == 0
+    assert ran == ["run"]
+    assert "settings exploded" in capsys.readouterr().err
+
+
+def test_self_test_passes_and_prints_ok(capsys: pytest.CaptureFixture[str]) -> None:
+    entry = _load_entrypoint()
+    assert entry.main(["--self-test"]) == 0
+    out = capsys.readouterr().out
+    assert "self-test ok" in out
+    assert "numpy" in out and "DPAPI" in out and "google-genai" in out
+
+
+def test_self_test_names_the_failing_dpapi_step(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from app.llm import secrets
+
+    def boom(key: str) -> dict[str, str]:
+        raise OSError("CryptProtectData failed")
+
+    monkeypatch.setattr(secrets, "protect_key", boom)
+    entry = _load_entrypoint()
+    assert entry.main(["--self-test"]) != 0
+    out = capsys.readouterr().out
+    assert "DPAPI" in out and "self-test ok" not in out
+
+
+def test_self_test_does_not_start_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    entry = _load_entrypoint()
+    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: pytest.fail("must not start"))
+    assert entry.main(["--self-test"]) == 0

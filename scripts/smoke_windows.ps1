@@ -6,13 +6,18 @@
   ASCII-only on purpose: Windows PowerShell 5.1 reads a script without a BOM using the system ANSI code
   page, so any non-ASCII byte here can break parsing. The explanation lives in the windows-release skill.
 
-  Stage Version: run "<exe> --health-check" and compare its output with "<slug> <ExpectedVersion>".
+  Stage Version: run "<exe> --self-test" first (numpy float16 round trip, DPAPI round trip, Gemini SDK import;
+                 it needs no network and touches no data), then "<exe> --health-check" and compare its output
+                 with "<slug> <ExpectedVersion>". Native libraries that fail to load only in a frozen bundle are
+                 invisible to source mode and unit tests, so this runs on the built executable.
   Stage Server : start the exe on a random free port with a throw-away data directory, wait for the health
                  endpoint, compare its version, then CREATE a category and READ IT BACK (by id and in the
                  list), and check that its folder exists under "<data dir>\KnowledgeBase".
                  The health endpoint swallows database errors and still says "ok", so only the
                  create-and-read-back step can catch a bundle whose migrations never ran. The folder check
                  also proves that the default knowledge base location is writable in a frozen bundle.
+                 Then it PATCHes the setting text_model and reads it back, which proves that migration 0003
+                 (the settings table) ran in the bundle.
   Stage All    : Version, then Server (default).
 
   Exit codes (the message always starts with a tag that names the failing part):
@@ -21,7 +26,8 @@
     10  [SMOKE-VERSION]  --health-check exited with a non-zero code
     11  [SMOKE-VERSION]  version mismatch (health-check output or health endpoint)
     12  [SMOKE-START]    the server exited early or never became healthy
-    13  [SMOKE-DATA]     creating a category, reading it back, or its folder failed
+    13  [SMOKE-DATA]     creating a category, reading it back, its folder, or the settings write-and-read-back failed
+    14  [SMOKE-SELFTEST] --self-test exited with a non-zero code or did not print "self-test ok"
     20  [SMOKE-ERROR]    unexpected error in this script
 
 .PARAMETER ExePath
@@ -67,6 +73,20 @@ function Set-ProcessEnv([string]$Name, [string]$Value) {
 }
 
 function Test-PackagedVersion([string]$Exe, [string]$Version) {
+    # The self-test goes first (decided 2026-12-10): the app imports numpy at the top level, so a bundle without
+    # numpy would otherwise fail --health-check (exit 10) before the self-test could name the real cause (14).
+    # It covers what the version check cannot see: numpy, DPAPI and the Gemini SDK inside the bundle.
+    $selfOutput = & $Exe --self-test
+    $selfCode = $LASTEXITCODE
+    $selfText = ($selfOutput | Out-String).Trim()
+    if ($selfCode -ne 0) {
+        throw (New-SmokeError 14 "[SMOKE-SELFTEST] --self-test exited with code $selfCode. Output: $selfText")
+    }
+    if ($selfText -notmatch "self-test ok") {
+        throw (New-SmokeError 14 "[SMOKE-SELFTEST] --self-test did not print 'self-test ok'. Output: $selfText")
+    }
+    Write-Host "[SMOKE-SELFTEST] ok: $selfText"
+
     $output = & $Exe --health-check
     if ($LASTEXITCODE -ne 0) {
         throw (New-SmokeError 10 "[SMOKE-VERSION] --health-check exited with code $LASTEXITCODE")
@@ -156,6 +176,20 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
             throw (New-SmokeError 13 ("[SMOKE-DATA] the category folder was not created: " + $folder))
         }
         Write-Host ("[SMOKE-DATA] ok: category " + $created.id + " created, read back, and its folder exists")
+
+        # Migration 0003 (settings table): write a setting and read it back. The trailing slash stays (see above).
+        $settingsUrl = $base + $ApiBase + "/settings/"
+        $settingsBody = @{ text_model = "smoke-model" } | ConvertTo-Json -Compress
+        try {
+            Invoke-RestMethod -Uri $settingsUrl -Method Patch -ContentType "application/json" -Body $settingsBody -TimeoutSec 10 | Out-Null
+            $settingsBack = Invoke-RestMethod -Uri $settingsUrl -TimeoutSec 10
+        } catch {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] writing or reading the settings failed (did migration 0003 run in this bundle?): " + $_.Exception.Message))
+        }
+        if ($settingsBack.text_model -ne "smoke-model") {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] settings read-back returned text_model '" + $settingsBack.text_model + "'"))
+        }
+        Write-Host "[SMOKE-DATA] ok: setting text_model written and read back"
     }
     finally {
         if ($null -ne $process -and -not $process.HasExited) {

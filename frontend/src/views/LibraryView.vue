@@ -1,13 +1,44 @@
 <script setup lang="ts">
-import { onMounted, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import CategoryList from '../components/CategoryList.vue'
 import ItemList from '../components/ItemList.vue'
+import { getIndexStatus, type IndexStatus } from '../services/indexing'
 import { useLibraryStore } from '../stores/library'
+
+const POLL_MS = 2000
 
 const store = useLibraryStore()
 const route = useRoute()
 const router = useRouter()
+
+const indexStatus = ref<IndexStatus | null>(null)
+const indexError = ref('')
+const indexStates = computed(() => {
+  const map: Record<number, { state: IndexStatus['items'][number]['state']; reason: string | null }> = {}
+  for (const entry of indexStatus.value?.items ?? []) {
+    map[entry.item_id] = { state: entry.state, reason: entry.reason }
+  }
+  return map
+})
+let timer: ReturnType<typeof setTimeout> | null = null
+
+// 有工作在跑時每 2 秒重讀一次;沒有就不輪詢。
+async function refreshIndex(): Promise<void> {
+  timer = null
+  try {
+    indexStatus.value = await getIndexStatus()
+    indexError.value = ''
+  } catch (e) {
+    indexError.value = e instanceof Error ? e.message : String(e)
+    return
+  }
+  if (indexStatus.value.job.running) timer = setTimeout(() => void refreshIndex(), POLL_MS)
+}
+
+onBeforeUnmount(() => {
+  if (timer !== null) clearTimeout(timer)
+})
 
 function categoryFromRoute(): number | null {
   const raw = route.query.category
@@ -20,6 +51,7 @@ function categoryFromRoute(): number | null {
 onMounted(async () => {
   store.currentCategoryId = categoryFromRoute()
   await store.load()
+  await refreshIndex()
 })
 
 // ?category= 與選取同步(瀏覽器上一頁也會走這裡)
@@ -46,7 +78,8 @@ function select(id: number | null): void {
         <RouterLink to="/import" class="button" data-testid="import-link">匯入錄音</RouterLink>
       </div>
       <p v-if="store.error" class="error" data-testid="error">{{ store.error }}</p>
-      <ItemList :items="store.items" />
+      <p v-if="indexError" class="error" data-testid="index-error">{{ indexError }}</p>
+      <ItemList :items="store.items" :index-states="indexStates" />
     </section>
   </div>
 </template>

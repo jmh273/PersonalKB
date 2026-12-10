@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.routers._errors import to_http
 from app.schemas.library import ItemMove, ItemRead, TranscriptRead
+from app.services.index import jobs
 from app.services.library import imports as imports_service
 from app.services.library import items as service
 from app.services.library.errors import LibraryError
@@ -37,9 +38,11 @@ async def read_item(item_id: int, db: AsyncSession = Depends(get_db)) -> ItemRea
 @router.patch("/{item_id}", response_model=ItemRead)
 async def move_item(item_id: int, payload: ItemMove, db: AsyncSession = Depends(get_db)) -> ItemRead:
     try:
-        return ItemRead.model_validate(await service.move_item(db, item_id, payload.category_id))
+        item = await service.move_item(db, item_id, payload.category_id)
     except _HANDLED as exc:
         raise to_http(exc) from exc
+    jobs.kick([item.id])  # 嵌入文字的前綴帶分類名,移動後要補算
+    return ItemRead.model_validate(item)
 
 
 @router.delete("/{item_id}", status_code=204)
@@ -54,9 +57,11 @@ async def delete_item(item_id: int, db: AsyncSession = Depends(get_db)) -> Respo
 @router.post("/{item_id}/update-from-source", response_model=ItemRead)
 async def update_from_source(item_id: int, db: AsyncSession = Depends(get_db)) -> ItemRead:
     try:
-        return ItemRead.model_validate(await imports_service.update_from_source(db, item_id))
+        item = await imports_service.update_from_source(db, item_id)
     except _HANDLED as exc:
         raise to_http(exc) from exc
+    jobs.kick([item.id])
+    return ItemRead.model_validate(item)
 
 
 @router.get("/{item_id}/audio")

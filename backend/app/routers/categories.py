@@ -6,7 +6,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.routers._errors import to_http
 from app.schemas.library import CategoryCreate, CategoryRead, CategoryUpdate
+from app.services.index import jobs
 from app.services.library import categories as service
+from app.services.library import items as items_service
 from app.services.library.errors import LibraryError
 from app.services.library.kb_files import KbFileError
 from app.services.library.kb_location import KbLocationError
@@ -49,8 +51,10 @@ async def rename_category(
     try:
         category = await service.rename_category(db, category_id, payload.name)
         _, count = await service.get_category(db, category_id)
+        renamed_items = await items_service.list_items(db, category_id)
     except _HANDLED as exc:
         raise to_http(exc) from exc
+    jobs.kick([item.id for item in renamed_items])  # 嵌入文字的前綴帶分類名,改名後該分類全部項目要補算
     return CategoryRead(id=category.id, name=category.name, item_count=count)
 
 

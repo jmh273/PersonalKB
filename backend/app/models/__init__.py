@@ -80,3 +80,75 @@ class ItemFile(Base):
     sha256: Mapped[str] = mapped_column(String(64))
 
     item: Mapped[Item] = relationship(back_populates="files")
+
+
+class Segment(Base):
+    """段落:項目文字切出的連續句子(design D1、D3)。位置欄位一次備齊,未使用的為 NULL。
+
+    錄音用句序(sentence_*,與字幕逐句同序)與時間(start_ms/end_ms);頁碼、標題路徑、行號是階段 4 的預留。
+    heading_path 是 JSON 字串陣列。
+    """
+
+    __tablename__ = "segments"
+    __table_args__ = (
+        UniqueConstraint("item_id", "seq", name="uq_segments_item_seq"),
+        CheckConstraint("(start_ms IS NULL) = (end_ms IS NULL)", name="ck_segments_time_pair"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    item_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"))
+    seq: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    text_sha256: Mapped[str] = mapped_column(String(64))
+    start_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    end_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sentence_from: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sentence_to: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    heading_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    line_from: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    line_to: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class ItemIndex(Base):
+    """切段做到哪一版、最近一次索引工作的失敗(design D1)。「向量是否最新」不存這裡,每次由向量說明檔算出。"""
+
+    __tablename__ = "item_index"
+
+    item_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), primary_key=True)
+    segmenter: Mapped[str] = mapped_column(String(40))
+    source_sha256: Mapped[str] = mapped_column(String(64))
+    error_code: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class AppSetting(Base):
+    """設定鍵值;value 是 JSON 文字。鍵:gemini_api_key、text_model、embedding_model、prices、kb_dir。"""
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+
+
+class LlmUsage(Base):
+    """每次 Gemini 呼叫(成功或失敗)的用量與費用。cost_usd 為 NULL = 單價不明(不是 0);單價是呼叫當時的快照。"""
+
+    __tablename__ = "llm_usage"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    purpose: Mapped[str] = mapped_column(String(30))
+    model: Mapped[str] = mapped_column(String(200))
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    thinking_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    price_input: Mapped[float | None] = mapped_column(Float, nullable=True)
+    price_output: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ok: Mapped[bool] = mapped_column(Boolean)
+    error_code: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    estimated: Mapped[bool] = mapped_column(Boolean, default=False)

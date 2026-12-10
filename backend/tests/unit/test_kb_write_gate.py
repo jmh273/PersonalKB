@@ -9,13 +9,19 @@
 - 方法呼叫 `.write_text`、`.write_bytes`、`.unlink`、`.rmdir`、`.mkdir`、`.touch`、`.rename`、
   `.symlink_to`、`.hardlink_to`;`.replace(x)` 只有一個位置參數時(`Path.replace`;`str.replace` 至少兩個)。
 - `open(...)` / `.open(...)`:mode 不是只含 r、b、t 的字串常數(含 w、a、x、+,或 mode 不是常數)。
+- numpy(design D13):`np.save`、`np.savez`、`np.savez_compressed`(`np` 為 `import numpy` 或 `import numpy as X` 的名稱;
+  `from numpy import save…` 在匯入那一行判違規);方法 `.tofile(...)`;`.dump(x)` 只有一個位置參數時(`ndarray.dump(file)`;
+  `json.dump(obj, fp)`、`pickle.dump(obj, fp)` 至少兩個)。這些是第三方函式,原本的形狀清單看不到。
 
 白名單(檔案 → 理由):
 - `app/services/library/kb_files.py`:知識庫唯一的寫入點。
 - `app/db_snapshots.py`:資料庫快照,寫執行期資料目錄(不在知識庫)。
 - `app/startup_checks.py`:資料目錄可寫探針(寫完即刪,不在知識庫)。
+- `app/services/index/vector_store.py`:`.index` 向量檔的唯一寫入點(整個資料夾換名的協定,與 kb_files 的角色檔協定不同;
+  執行期檢查是「目的地必須在 `kb_root()/.index` 內」,範圍比 kb_files 更窄)。
 
 錨點:守門先斷言白名單的 kb_files.py 被掃到、且其中找得到 `rename` 形狀與寫入模式的 `open`;
+再斷言 vector_store.py 被掃到、且找得到寫入模式的 `open` 與 `os.replace`;
 找不到就失敗——證明掃描真的看得到寫檔呼叫,再判斷白名單外有沒有。
 
 模組別名:每個檔案先收集 `import os as X`、`import shutil as X` 的 X,一併當作 `os`、`shutil` 判定;
@@ -33,8 +39,10 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parents[2]
 
 KB_FILES = "app/services/library/kb_files.py"
+VECTOR_STORE = "app/services/index/vector_store.py"
 ALLOWLIST: dict[str, str] = {
     KB_FILES: "知識庫唯一的寫入點",
+    VECTOR_STORE: ".index 向量檔的唯一寫入點",
     "app/db_snapshots.py": "資料庫快照,寫執行期資料目錄",
     "app/startup_checks.py": "資料目錄可寫探針,寫完即刪",
 }
@@ -48,9 +56,10 @@ OS_WRITE_FUNCS = frozenset(
 WRITE_METHODS = frozenset(
     {
         "write_text", "write_bytes", "unlink", "rmdir", "mkdir", "touch", "rename",
-        "symlink_to", "hardlink_to",
+        "symlink_to", "hardlink_to", "tofile",
     }
 )  # fmt: skip
+NUMPY_WRITE_FUNCS = frozenset({"save", "savez", "savez_compressed"})
 READ_ONLY_MODE_CHARS = frozenset("rbt")
 
 
@@ -79,10 +88,11 @@ def _open_mode_is_write(call: ast.Call, *, is_method: bool) -> bool:
     return True  # mode 不是字串常數:無法證明唯讀
 
 
-def _module_aliases(tree: ast.AST) -> tuple[frozenset[str], frozenset[str]]:
-    """該檔案裡綁到 `os`、`shutil` 模組的名稱(`import os as _o` 的 `_o`);`os`、`shutil` 本名一律算。"""
+def _module_aliases(tree: ast.AST) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """該檔案裡綁到 `os`、`shutil`、`numpy` 模組的名稱(`import os as _o` 的 `_o`);本名一律算,`np` 也算。"""
     os_names = {"os"}
     shutil_names = {"shutil"}
+    numpy_names = {"numpy", "np"}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -90,10 +100,36 @@ def _module_aliases(tree: ast.AST) -> tuple[frozenset[str], frozenset[str]]:
                     os_names.add(alias.asname)
                 elif alias.name == "shutil" and alias.asname:
                     shutil_names.add(alias.asname)
-    return frozenset(os_names), frozenset(shutil_names)
+                elif alias.name == "numpy" and alias.asname:
+                    numpy_names.add(alias.asname)
+    return frozenset(os_names), frozenset(shutil_names), frozenset(numpy_names)
 
 
-def _classify(call: ast.Call, os_names: frozenset[str], shutil_names: frozenset[str]) -> str | None:
+def _classify_module_call(
+    func: ast.Attribute,
+    os_names: frozenset[str],
+    shutil_names: frozenset[str],
+    numpy_names: frozenset[str],
+) -> str | None:
+    """`os.xxx(...)`、`shutil.xxx(...)`、`np.save(...)` 這類「模組名.函式」的形狀。"""
+    receiver = func.value
+    if not isinstance(receiver, ast.Name):
+        return None
+    if receiver.id in shutil_names:
+        return f"shutil.{func.attr}"
+    if receiver.id in os_names and func.attr in OS_WRITE_FUNCS:
+        return f"os.{func.attr}"
+    if receiver.id in numpy_names and func.attr in NUMPY_WRITE_FUNCS:
+        return f"numpy.{func.attr}"
+    return None
+
+
+def _classify(
+    call: ast.Call,
+    os_names: frozenset[str],
+    shutil_names: frozenset[str],
+    numpy_names: frozenset[str],
+) -> str | None:
     func = call.func
     if isinstance(func, ast.Name):
         if func.id == "open" and _open_mode_is_write(call, is_method=False):
@@ -101,15 +137,15 @@ def _classify(call: ast.Call, os_names: frozenset[str], shutil_names: frozenset[
         return None
     if not isinstance(func, ast.Attribute):
         return None
-    receiver = func.value
-    if isinstance(receiver, ast.Name) and receiver.id in shutil_names:
-        return f"shutil.{func.attr}"
-    if isinstance(receiver, ast.Name) and receiver.id in os_names and func.attr in OS_WRITE_FUNCS:
-        return f"os.{func.attr}"
+    module_shape = _classify_module_call(func, os_names, shutil_names, numpy_names)
+    if module_shape is not None:
+        return module_shape
     if func.attr in WRITE_METHODS:
         return f".{func.attr}()"
     if func.attr == "replace" and len(call.args) == 1 and not call.keywords:
         return ".replace(target)"
+    if func.attr == "dump" and len(call.args) == 1 and not call.keywords:
+        return ".dump(file)"
     if func.attr == "open" and _open_mode_is_write(call, is_method=True):
         return ".open(write mode)"
     return None
@@ -118,15 +154,16 @@ def _classify(call: ast.Call, os_names: frozenset[str], shutil_names: frozenset[
 def scan_source(source: str, filename: str) -> list[Finding]:
     findings: list[Finding] = []
     tree = ast.parse(source)
-    os_names, shutil_names = _module_aliases(tree)
+    os_names, shutil_names, numpy_names = _module_aliases(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
-            shape = _classify(node, os_names, shutil_names)
+            shape = _classify(node, os_names, shutil_names, numpy_names)
             if shape is not None:
                 findings.append(Finding(filename, node.lineno, shape))
-        elif isinstance(node, ast.ImportFrom) and node.module in {"os", "shutil"}:
+        elif isinstance(node, ast.ImportFrom) and node.module in {"os", "shutil", "numpy"}:
             for alias in node.names:
-                if node.module == "shutil" or alias.name in OS_WRITE_FUNCS:
+                risky = {"os": OS_WRITE_FUNCS, "numpy": NUMPY_WRITE_FUNCS}.get(node.module)
+                if risky is None or alias.name in risky:
                     findings.append(Finding(filename, node.lineno, f"from {node.module} import {alias.name}"))
     return sorted(findings, key=lambda f: f.line)
 
@@ -146,6 +183,14 @@ def test_anchor_the_scan_sees_write_calls_in_kb_files() -> None:
     assert shapes, f"{KB_FILES} 不存在或掃不到任何寫檔呼叫:掃描器沒有在看真的東西"
     assert any("rename" in shape for shape in shapes), f"{KB_FILES} 找不到 rename 形狀:{sorted(shapes)}"
     assert any(shape.endswith("open(write mode)") for shape in shapes), f"{KB_FILES} 找不到寫入模式的 open:{sorted(shapes)}"
+
+
+def test_anchor_the_scan_sees_write_calls_in_vector_store() -> None:
+    findings = [f for f in scan_backend() if f.file == VECTOR_STORE]
+    shapes = {f.shape for f in findings}
+    assert shapes, f"{VECTOR_STORE} 不存在或掃不到任何寫檔呼叫:掃描器沒有在看真的東西"
+    assert any(shape.endswith("open(write mode)") for shape in shapes), f"{VECTOR_STORE} 找不到寫入模式的 open:{sorted(shapes)}"
+    assert "os.replace" in shapes, f"{VECTOR_STORE} 找不到 os.replace:{sorted(shapes)}"
 
 
 def test_no_write_call_outside_the_allowlist() -> None:
@@ -197,3 +242,34 @@ def test_scanner_flags_module_aliases() -> None:
     assert [f.shape for f in scan_source("from os import remove as r\n", "x.py")] == ["from os import remove"]
     # 別名不誤報:非寫入函式、無關名稱
     assert scan_source("import os as _o\n_o.getcwd()\nother.remove(a)\n", "x.py") == []
+
+
+def test_scanner_flags_numpy_write_shapes() -> None:
+    source = (
+        "import numpy as np\n"
+        "import numpy as xp\n"
+        "np.save(p, a)\n"
+        "xp.savez(p, a=a)\n"
+        "numpy.savez_compressed(p, a=a)\n"
+        "a.tofile(p)\n"
+        "a.dump(p)\n"
+        "from numpy import save\n"
+    )
+    shapes = [f.shape for f in scan_source(source, "x.py")]
+    assert shapes == [
+        "numpy.save", "numpy.savez", "numpy.savez_compressed", ".tofile()", ".dump(file)", "from numpy import save",
+    ]  # fmt: skip
+
+
+def test_scanner_does_not_flag_numpy_reads_or_two_argument_dump() -> None:
+    source = (
+        "import numpy as np\n"
+        "import json, pickle\n"
+        "np.load(p)\n"
+        "np.zeros(3)\n"
+        "json.dump(obj, fp)\n"
+        "pickle.dump(obj, fp)\n"
+        "from numpy import load\n"
+        "other.save(p)\n"
+    )
+    assert scan_source(source, "x.py") == []

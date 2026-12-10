@@ -13,3 +13,8 @@ export function formatDuration(seconds: number): string {
   if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${ss}`
   return `${m}:${ss}`
 }
+
+// 毫秒 → m:ss 或 h:mm:ss(無條件捨去)。
+export function formatMs(ms: number): string {
+  return formatDuration(ms / 1000)
+}

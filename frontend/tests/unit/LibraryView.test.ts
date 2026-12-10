@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory } from 'vue-router'
 
 vi.mock('../../src/services/api', () => ({
@@ -14,12 +14,28 @@ vi.mock('../../src/services/api', () => ({
   updateItemFromSource: vi.fn(),
 }))
 
+vi.mock('../../src/services/indexing', () => ({
+  getIndexStatus: vi.fn(),
+}))
+
 import * as api from '../../src/services/api'
+import * as indexing from '../../src/services/indexing'
+import type { IndexStatus } from '../../src/services/indexing'
 import type { Item } from '../../src/services/api'
 import { createAppRouter } from '../../src/router'
 import LibraryView from '../../src/views/LibraryView.vue'
 
 const m = vi.mocked(api)
+const ix = vi.mocked(indexing)
+
+function status(over: Partial<IndexStatus> = {}): IndexStatus {
+  return {
+    global: { state: 'ok', reason: null },
+    job: { running: false, done: 0, total: 0 },
+    items: [],
+    ...over,
+  }
+}
 
 function item(over: Partial<Item> & { id: number }): Item {
   return {
@@ -34,12 +50,13 @@ function item(over: Partial<Item> & { id: number }): Item {
   }
 }
 
-async function mountView(items: Item[], url = '/') {
+async function mountView(items: Item[], url = '/', opts: { keepIndex?: boolean } = {}) {
   m.listCategories.mockResolvedValue([
     { id: 1, name: '會議', item_count: items.length },
     { id: 2, name: '講座', item_count: 0 },
   ])
   m.listItems.mockResolvedValue(items)
+  if (!opts.keepIndex) ix.getIndexStatus.mockResolvedValue(status())
   const router = createAppRouter(createMemoryHistory())
   await router.push(url)
   await router.isReady()
@@ -50,6 +67,10 @@ async function mountView(items: Item[], url = '/') {
 
 beforeEach(() => {
   vi.resetAllMocks()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 describe('LibraryView 標記的條件', () => {
@@ -172,5 +193,88 @@ describe('LibraryView 移動與路由', () => {
     await flushPromises()
     expect(router.currentRoute.value.query.category).toBe('1')
     expect(m.listItems).toHaveBeenLastCalledWith(1)
+  })
+})
+
+describe('LibraryView 索引標記', () => {
+  async function withIndex(items: IndexStatus['items'], job = { running: false, done: 0, total: 0 }) {
+    ix.getIndexStatus.mockResolvedValue(status({ items, job }))
+    return mountView([item({ id: 1 }), item({ id: 2 })], '/', { keepIndex: true })
+  }
+
+  it('running → 索引中', async () => {
+    const { wrapper } = await withIndex([{ item_id: 1, state: 'running', reason: null }], {
+      running: true,
+      done: 0,
+      total: 1,
+    })
+    expect(wrapper.get('[data-testid="item-1"] [data-testid="tag-index"]').text()).toBe('索引中')
+    wrapper.unmount()
+  })
+
+  it('queued → 索引中', async () => {
+    const { wrapper } = await withIndex([{ item_id: 1, state: 'queued', reason: null }], {
+      running: true,
+      done: 0,
+      total: 1,
+    })
+    expect(wrapper.get('[data-testid="item-1"] [data-testid="tag-index"]').text()).toBe('索引中')
+    wrapper.unmount()
+  })
+
+  it('failed → 索引失敗與原因', async () => {
+    const { wrapper } = await withIndex([
+      { item_id: 1, state: 'failed', reason: '尚未設定 Gemini 金鑰' },
+    ])
+    expect(wrapper.get('[data-testid="item-1"] [data-testid="tag-index"]').text()).toBe(
+      '索引失敗:尚未設定 Gemini 金鑰',
+    )
+  })
+
+  it('stale → 索引過期', async () => {
+    const { wrapper } = await withIndex([{ item_id: 1, state: 'stale', reason: null }])
+    expect(wrapper.get('[data-testid="item-1"] [data-testid="tag-index"]').text()).toBe('索引過期')
+  })
+
+  it('ready(不在清單)→ 沒有任何索引元素', async () => {
+    const { wrapper } = await withIndex([{ item_id: 1, state: 'stale', reason: null }])
+    expect(wrapper.find('[data-testid="item-2"] [data-testid="tag-index"]').exists()).toBe(false)
+  })
+
+  it('讀取索引狀態失敗 → 顯示原因', async () => {
+    ix.getIndexStatus.mockRejectedValue(new Error('HTTP 500'))
+    const { wrapper } = await mountView([item({ id: 1 })], '/', { keepIndex: true })
+    expect(wrapper.get('[data-testid="index-error"]').text()).toBe('HTTP 500')
+  })
+
+  it('job.running 時每 2 秒重讀;變 ready 後不再重讀', async () => {
+    vi.useFakeTimers()
+    ix.getIndexStatus.mockResolvedValueOnce(
+      status({
+        items: [{ item_id: 1, state: 'running', reason: null }],
+        job: { running: true, done: 0, total: 1 },
+      }),
+    )
+    const { wrapper } = await mountView([item({ id: 1 })], '/', { keepIndex: true })
+    expect(ix.getIndexStatus).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="tag-index"]').exists()).toBe(true)
+
+    ix.getIndexStatus.mockResolvedValueOnce(status())
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(ix.getIndexStatus).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="tag-index"]').exists()).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(ix.getIndexStatus).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('一開始就沒有工作 → 不輪詢', async () => {
+    vi.useFakeTimers()
+    const { wrapper } = await mountView([item({ id: 1 })])
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(ix.getIndexStatus).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
   })
 })

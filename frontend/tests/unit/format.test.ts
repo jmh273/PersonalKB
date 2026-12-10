@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { formatDate, formatDuration } from '../../src/utils/format'
+import { formatDate, formatDuration, formatMs } from '../../src/utils/format'
 
 describe('formatDate', () => {
   it('只切字串取日期', () => {
@@ -20,5 +20,14 @@ describe('formatDuration', () => {
   })
   it('59.9 → 0:59', () => {
     expect(formatDuration(59.9)).toBe('0:59')
+  })
+})
+
+describe('formatMs', () => {
+  it('75500 → 1:15', () => {
+    expect(formatMs(75500)).toBe('1:15')
+  })
+  it('3725000 → 1:02:05', () => {
+    expect(formatMs(3725000)).toBe('1:02:05')
   })
 })

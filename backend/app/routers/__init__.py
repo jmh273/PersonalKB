@@ -1,8 +1,12 @@
 from fastapi import APIRouter
 
-from app.routers import categories, imports, items
+from app.routers import ask, categories, imports, index, items, settings, usage
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(categories.router)
 api_router.include_router(imports.router)
 api_router.include_router(items.router)
+api_router.include_router(settings.router)
+api_router.include_router(usage.router)
+api_router.include_router(index.router)
+api_router.include_router(ask.router)

@@ -2,10 +2,24 @@
 import { ref } from 'vue'
 import { useLibraryStore } from '../stores/library'
 import type { Item } from '../services/api'
+import type { IndexItemState } from '../services/indexing'
 import { formatDate, formatDuration } from '../utils/format'
 import ConfirmDialog from './ConfirmDialog.vue'
 
-defineProps<{ items: Item[] }>()
+withDefaults(
+  defineProps<{
+    items: Item[]
+    indexStates?: Record<number, { state: IndexItemState; reason: string | null }>
+  }>(),
+  { indexStates: () => ({}) },
+)
+
+// ready 的項目不在索引狀態裡,所以不會有任何標記
+function indexLabel(state: IndexItemState, reason: string | null): string {
+  if (state === 'queued' || state === 'running') return '索引中'
+  if (state === 'failed') return reason ? `索引失敗:${reason}` : '索引失敗'
+  return '索引過期'
+}
 
 const store = useLibraryStore()
 const openMenuId = ref<number | null>(null)
@@ -72,6 +86,9 @@ function askUpdate(item: Item): void {
         >沒有時間對應</span
       >
       <span v-if="item.source_changed" class="tag" data-testid="tag-source-changed">來源已更新</span>
+      <span v-if="indexStates[item.id]" class="tag" data-testid="tag-index">{{
+        indexLabel(indexStates[item.id]!.state, indexStates[item.id]!.reason)
+      }}</span>
       <span class="menu">
         <button type="button" :data-testid="`item-menu-${item.id}`" @click="toggleMenu(item.id)">
           &#8943;

@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.routers._errors import to_http
 from app.schemas.library import ImportRequest, ImportResult, ScanRequest, ScanResponse
+from app.services.index import jobs
 from app.services.library import imports as service
 from app.services.library.errors import LibraryError
 from app.services.library.kb_files import KbFileError
@@ -27,6 +28,9 @@ async def scan(payload: ScanRequest, db: AsyncSession = Depends(get_db)) -> Scan
 @router.post("/", response_model=list[ImportResult])
 async def import_groups(payload: ImportRequest, db: AsyncSession = Depends(get_db)) -> list[ImportResult]:
     try:
-        return await service.import_groups(db, payload.source_dir, payload.prefixes, payload.category_id)
+        results = await service.import_groups(db, payload.source_dir, payload.prefixes, payload.category_id)
     except _HANDLED as exc:
         raise to_http(exc) from exc
+    # 資料庫提交之後、只有成功的項目:背景切段並補算向量(不等待)。
+    jobs.kick([r.item_id for r in results if r.error is None and r.item_id is not None])
+    return results
