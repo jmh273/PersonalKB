@@ -1,5 +1,12 @@
 schema: spec-driven
 
+context: |
+  所有規劃文件以繁體中文(台灣用語)撰寫;程式識別字、檔名、指令保留英文。
+  需求來源:C:\vue\NewProjectExplore\explore\2026-12-10-personal-knowledge-base.md(探索文件,含使用者 2026-12-10 的裁定);
+  探索文件裡標「估算、未量測」的數字(段長、規模)不寫死成規格,規格寫規則。
+  VoiceTranscribe 的錄音位置只讀不寫;知識庫的寫入路徑集中在一個模組,並有掃描式守門。
+  驗證分級與守門照 judgment plugin;每道守門先證明會紅。
+
 # Project context (optional)
 # Add only constraints that should guide OpenSpec artifacts and workflows.
 # Include constraints an agent cannot infer by reading the code.
