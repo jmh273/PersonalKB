@@ -1,0 +1,32 @@
+{
+  "name": "personalkb-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run type-check && npm run build-only",
+    "build-only": "vite build",
+    "preview": "vite preview",
+    "type-check": "vue-tsc --build --force",
+    "test:unit": "vitest",
+    "test:unit:all": "vitest run",
+    "test:unit:related": "vitest related --run",
+    "test:unit:changed": "vitest run --changed"
+  },
+  "dependencies": {
+    "pinia": "^2",
+    "vue": "^3"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "@vitejs/plugin-vue": "^6",
+    "@vue/test-utils": "^2",
+    "@vue/tsconfig": "^0.9",
+    "jsdom": "^26",
+    "typescript": "^6",
+    "vite": "^8",
+    "vitest": "^3",
+    "vue-tsc": "^3"
+  }
+}

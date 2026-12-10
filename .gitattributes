@@ -1,0 +1,24 @@
+# 行尾依副檔名,不依賴 core.autocrlf(那是本機設定,不隨 repo 走)。
+# CMD 與 Windows PowerShell 腳本為 CRLF;其餘文字檔為 LF,特別是 .github/ 底下與 shell 腳本:
+# 沒有它,core.autocrlf=true 的 Windows 工作目錄會把 workflow 與 update.sh 轉成 CRLF,
+# 後者在 NAS 上會因為 \r 而整支跑不起來。
+* text=auto eol=lf
+.github/** text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# binary:標漏一個,下次 checkout 就把檔案改壞。不要只信 git 的內容自動判斷。
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.zip binary
+*.gz binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.pbf binary

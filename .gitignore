@@ -1,0 +1,34 @@
+node_modules
+dist
+dist-ssr
+*.local
+*.log
+
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+
+# 前端
+frontend/test-results/
+frontend/playwright-report/
+frontend/screenshots/
+
+# 後端:資料庫與金鑰 MUST NOT 進版控。
+# ⚠️ .env 被忽略的副作用是 repo 裡看不到有哪些鍵存在,所以另有 backend/.env.example 列鍵名不含值。
+backend/*.db
+backend/*.db-wal
+backend/*.db-shm
+backend/*.db.bak*
+backend/.env
+__pycache__/
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# 打包與映像的產物(由 build 腳本與 CI 產生,不進版控)
+backend/_version.txt
+backend/static/
+build/
+deploy/nas/compose.env

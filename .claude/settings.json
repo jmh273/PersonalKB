@@ -1,0 +1,6 @@
+{
+  "enabledPlugins": {
+    "mobile@personal-dev-kit": true,
+    "pc@personal-dev-kit": true
+  }
+}

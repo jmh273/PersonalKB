@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.vitest.tsbuildinfo",
+    "types": ["vite/client", "node"]
+  },
+  // 🔴 tests/ 從第一天就進型別檢查:vitest 只剝型別不檢查,不在這裡,
+  // 改測試檔時 type-check 的綠燈就不構成證據。之後加 e2e/ 時再加一份自己的 tsconfig
+  // (它的 types 是 @playwright/test,不是 vitest),並接進 package.json 的 type-check。
+  "include": ["env.d.ts", "src/**/*.ts", "src/**/*.vue", "tests/**/*.ts"]
+}

@@ -1,0 +1,55 @@
+[project]
+name = "backend"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "aiosqlite",
+    "alembic",
+    "fastapi",
+    "httpx",
+    "pydantic-settings",
+    "python-multipart",
+    "sqlalchemy[asyncio]",
+    "uvicorn[standard]",
+]
+
+[dependency-groups]
+dev = [
+    "mypy",
+    "pyinstaller",
+    "pytest",
+    "pytest-asyncio",
+    "pytest-cov",
+    "pytest-xdist",
+    "ruff",
+]
+
+# 🔴 沒有版本下界與 uv.lock 的專案不可重現:第一次 `uv sync` 後 MUST 提交 uv.lock,
+# CI 以 `uv sync --locked` 安裝;鎖檔與 pyproject 不一致時 CI 會明確失敗,而不是悄悄裝別的版本。
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["alembic/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "C90"]
+# B008 是 FastAPI 的 Depends() 慣用法
+ignore = ["E501", "B008"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+# tests/ 不要 exclude:strict 從第一天就包含測試,新測試要帶型別註記
+exclude = ["alembic/versions/"]
+
+[[tool.mypy.overrides]]
+module = "alembic.*"
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
