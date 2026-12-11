@@ -247,3 +247,12 @@ describe('SettingsView 知識庫位置', () => {
     expect(w.find('[data-testid="kb-input"]').exists()).toBe(false)
   })
 })
+
+describe('SettingsView 頁首(app-shell)', () => {
+  it('一級標題是「設定」', async () => {
+    const wrapper = await mountView()
+    const title = wrapper.get('[data-testid="page-title"]')
+    expect(title.element.tagName).toBe('H1')
+    expect(title.text()).toBe('設定')
+  })
+})

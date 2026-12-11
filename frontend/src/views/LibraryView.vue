@@ -63,6 +63,12 @@ watch(
   },
 )
 
+// 清單標題:選「全部」為「全部」;找不到該分類(尚未載入或已刪除)為「資料」
+const heading = computed(() => {
+  if (store.currentCategoryId === null) return '全部'
+  return store.categories.find((c) => c.id === store.currentCategoryId)?.name ?? '資料'
+})
+
 function select(id: number | null): void {
   void router.push(id === null ? { path: '/' } : { path: '/', query: { category: String(id) } })
 }
@@ -74,8 +80,10 @@ function select(id: number | null): void {
       <CategoryList :selected-id="store.currentCategoryId" :show-error="false" @select="select" />
     </aside>
     <section>
-      <div class="toolbar">
-        <RouterLink to="/import" class="button" data-testid="import-link">匯入錄音</RouterLink>
+      <div class="list-head">
+        <h1 data-testid="list-heading">{{ heading }}</h1>
+        <span class="count" data-testid="list-count">{{ store.items.length }} 筆</span>
+        <RouterLink to="/import" class="button import-first" data-testid="import-link">匯入錄音</RouterLink>
         <RouterLink to="/import/documents" class="button" data-testid="import-documents-link"
           >匯入文件</RouterLink
         >
@@ -93,17 +101,27 @@ function select(id: number | null): void {
   grid-template-columns: 15rem 1fr;
   gap: 1.5rem;
 }
-.toolbar {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
+@media (max-width: 40rem) {
+  .library {
+    grid-template-columns: 1fr;
+  }
 }
-.button {
-  padding: 0.3rem 0.8rem;
-  border: 1px solid #8c959f;
-  border-radius: 6px;
-  color: inherit;
-  text-decoration: none;
+/* 匯入入口緊接在標題與筆數之後,不推到最右端 */
+.list-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 0.75rem;
+  row-gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+.list-head h1 {
+  margin: 0;
+}
+.count {
+  color: var(--muted);
+}
+.import-first {
+  margin-left: 0.75rem;
 }
 </style>

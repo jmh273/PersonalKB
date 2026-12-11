@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Breadcrumb from '../components/Breadcrumb.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -156,10 +157,11 @@ const error = computed(() => loadError.value || store.error)
 
 <template>
   <div class="player">
+    <Breadcrumb current="播放錄音" />
     <p v-if="error" class="error" data-testid="error">{{ error }}</p>
     <template v-if="item">
       <header class="head">
-        <h2 data-testid="title">{{ item.title }}</h2>
+        <h1 data-testid="title">{{ item.title }}</h1>
         <span class="menu">
           <button type="button" data-testid="title-menu" @click="menuOpen = !menuOpen">&#8943;</button>
           <div v-if="menuOpen" class="menu-body">
@@ -234,8 +236,9 @@ const error = computed(() => loadError.value || store.error)
   gap: 0.75rem;
   align-items: center;
 }
-h2 {
+h1 {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 .menu {
   position: relative;
@@ -248,8 +251,8 @@ h2 {
   gap: 0.25rem;
   padding: 0.4rem;
   background: #fff;
-  border: 1px solid #d8dee4;
-  border-radius: 6px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
 }
 .tag {
   font-size: 0.8rem;

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import Breadcrumb from '../components/Breadcrumb.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { importGroups, scanSource } from '../services/api'
 import type { ImportResult, ScanResult, SourceGroup } from '../services/api'
@@ -111,6 +112,9 @@ async function confirmUpdate(): Promise<void> {
 
 <template>
   <div class="import">
+    <Breadcrumb current="匯入錄音" />
+    <h1 data-testid="page-title">匯入錄音</h1>
+    <p class="page-desc" data-testid="page-desc">貼上錄音資料夾或其中一個檔案的路徑,匯入 MP3 與潤稿文字(SRT 字幕可有可無)</p>
     <form class="path" @submit.prevent="read">
       <input v-model="path" data-testid="path-input" size="60" />
       <button type="submit" data-testid="read-btn">讀取</button>
@@ -153,6 +157,7 @@ async function confirmUpdate(): Promise<void> {
       <input v-model="newCategory" data-testid="new-category" placeholder="新分類" />
       <button
         type="button"
+        class="primary"
         data-testid="import-btn"
         :disabled="busy || selected.size === 0"
         @click="doImport"
@@ -187,11 +192,14 @@ async function confirmUpdate(): Promise<void> {
 <style scoped>
 .path {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   margin-bottom: 1rem;
 }
 .path input {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 40rem;
 }
 .groups,
 .results {
@@ -207,10 +215,11 @@ async function confirmUpdate(): Promise<void> {
   padding: 0.25rem 0;
 }
 .status {
-  color: #6b7280;
+  color: var(--muted);
 }
 .target {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   align-items: center;
 }

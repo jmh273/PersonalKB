@@ -191,3 +191,41 @@ describe('DocumentView 轉頁與選單', () => {
     expect(m.moveItem).toHaveBeenCalledWith(4, 2)
   })
 })
+
+describe('DocumentView 頁首(app-shell)', () => {
+  it('麵包屑為「檢視文件」,不含分類名;標題是 h1', async () => {
+    const { wrapper } = await mountView()
+    expect(wrapper.get('[data-testid="breadcrumb-current"]').text()).toBe('檢視文件')
+    expect(wrapper.get('[data-testid="title"]').element.tagName).toBe('H1')
+    expect(wrapper.get('[data-testid="breadcrumb"]').text()).not.toContain('講義')
+  })
+
+  it('載入失敗 → 麵包屑仍在', async () => {
+    m.getItem.mockResolvedValue(item())
+    d.getDocument.mockRejectedValue(new Error('文字編碼無法辨識'))
+    m.listCategories.mockResolvedValue([])
+    m.listItems.mockResolvedValue([])
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/items/4/view')
+    await router.isReady()
+    const wrapper = mount(DocumentView, { global: { plugins: [createPinia(), router] } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="breadcrumb"]').exists()).toBe(true)
+  })
+
+  it('項目不存在(getItem 失敗)→ 錯誤顯示,麵包屑仍在', async () => {
+    m.getItem.mockRejectedValue(new Error('找不到項目'))
+    d.getDocument.mockResolvedValue(txt40())
+    m.listCategories.mockResolvedValue([])
+    m.listItems.mockResolvedValue([])
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/items/999999/view')
+    await router.isReady()
+    const wrapper = mount(DocumentView, { global: { plugins: [createPinia(), router] } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="breadcrumb"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="breadcrumb-library"]').attributes('href')).toBe('/')
+  })
+})

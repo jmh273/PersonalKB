@@ -299,3 +299,33 @@ describe('LibraryView 索引標記', () => {
     wrapper.unmount()
   })
 })
+
+describe('LibraryView 清單標題列(app-shell)', () => {
+  const three = [item({ id: 1 }), item({ id: 2 }), item({ id: 3 })]
+
+  it('選「全部」→ h1 為「全部」、筆數為「3 筆」', async () => {
+    const { wrapper } = await mountView(three)
+    const heading = wrapper.get('[data-testid="list-heading"]')
+    expect(heading.element.tagName).toBe('H1')
+    expect(heading.text()).toBe('全部')
+    expect(wrapper.get('[data-testid="list-count"]').text()).toBe('3 筆')
+  })
+
+  it('?category=2 → h1 為該分類名「講座」', async () => {
+    const { wrapper } = await mountView(three, '/?category=2')
+    expect(wrapper.get('[data-testid="list-heading"]').text()).toBe('講座')
+  })
+
+  it('找不到該分類(?category=99)→ h1 為「資料」', async () => {
+    const { wrapper } = await mountView(three, '/?category=99')
+    expect(wrapper.get('[data-testid="list-heading"]').text()).toBe('資料')
+  })
+
+  it('兩個匯入入口與標題在同一個父元素下', async () => {
+    const { wrapper } = await mountView(three)
+    const parent = wrapper.get('[data-testid="list-heading"]').element.parentElement
+    expect(parent).not.toBeNull()
+    expect(wrapper.get('[data-testid="import-link"]').element.parentElement).toBe(parent)
+    expect(wrapper.get('[data-testid="import-documents-link"]').element.parentElement).toBe(parent)
+  })
+})

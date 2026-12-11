@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import Breadcrumb from '../components/Breadcrumb.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { importDocuments, scanDocuments } from '../services/documents'
 import type { DocImportResult, DocScanResult, DocSourceFile } from '../services/documents'
@@ -117,6 +118,9 @@ async function confirmUpdate(): Promise<void> {
 
 <template>
   <div class="import">
+    <Breadcrumb current="匯入文件" />
+    <h1 data-testid="page-title">匯入文件</h1>
+    <p class="page-desc" data-testid="page-desc">貼上檔案或資料夾路徑,支援 PDF、Word、TXT、Markdown</p>
     <form class="path" @submit.prevent="read">
       <input v-model="path" data-testid="path-input" size="60" />
       <button type="submit" data-testid="read-btn">讀取</button>
@@ -153,6 +157,7 @@ async function confirmUpdate(): Promise<void> {
       <input v-model="newCategory" data-testid="new-category" placeholder="新分類" />
       <button
         type="button"
+        class="primary"
         data-testid="import-btn"
         :disabled="busy || selected.size === 0"
         @click="doImport"
@@ -187,11 +192,14 @@ async function confirmUpdate(): Promise<void> {
 <style scoped>
 .path {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   margin-bottom: 1rem;
 }
 .path input {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 40rem;
 }
 .files,
 .results {
@@ -207,13 +215,14 @@ async function confirmUpdate(): Promise<void> {
   padding: 0.25rem 0;
 }
 .status {
-  color: #6b7280;
+  color: var(--muted);
 }
 .warning {
   color: #9a6700;
 }
 .target {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   align-items: center;
 }

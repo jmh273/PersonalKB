@@ -313,3 +313,26 @@ describe('PlayerView 收到文件', () => {
     expect(wrapper.find('[data-testid="audio"]').exists()).toBe(false)
   })
 })
+
+describe('PlayerView 頁首(app-shell)', () => {
+  it('麵包屑為「播放錄音」,不含分類名;標題是 h1', async () => {
+    const { wrapper } = await mountView()
+    expect(wrapper.get('[data-testid="breadcrumb-current"]').text()).toBe('播放錄音')
+    expect(wrapper.get('[data-testid="title"]').element.tagName).toBe('H1')
+    expect(wrapper.get('[data-testid="breadcrumb"]').text()).not.toContain('會議')
+  })
+
+  it('載入失敗 → 錯誤顯示,麵包屑仍在', async () => {
+    m.getItem.mockRejectedValue(new Error('找不到項目'))
+    m.getTranscript.mockResolvedValue({ cues, lines: [] })
+    m.listCategories.mockResolvedValue([])
+    m.listItems.mockResolvedValue([])
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/items/999999/play')
+    await router.isReady()
+    const wrapper = mount(PlayerView, { attachTo: document.body, global: { plugins: [createPinia(), router] } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="breadcrumb"]').exists()).toBe(true)
+  })
+})

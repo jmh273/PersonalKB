@@ -51,6 +51,7 @@ async function submit(): Promise<void> {
 
 <template>
   <div class="ask">
+    <h1 data-testid="page-title">問答</h1>
     <form @submit.prevent="submit">
       <textarea v-model="question" rows="3" data-testid="question" />
       <div class="scope">
@@ -70,7 +71,7 @@ async function submit(): Promise<void> {
         </template>
       </div>
       <p v-if="needCategory" class="error" data-testid="need-category">請選擇分類</p>
-      <button type="submit" :disabled="busy" data-testid="submit">送出</button>
+      <button type="submit" class="primary" :disabled="busy" data-testid="submit">送出</button>
     </form>
 
     <p v-if="error" class="error" data-testid="error">{{ error }}</p>
@@ -114,13 +115,13 @@ textarea {
   margin: 0.5rem 0;
 }
 .muted {
-  color: #6b7280;
+  color: var(--muted);
 }
 .link {
   border: none;
   background: none;
   padding: 0;
-  color: #57606a;
+  color: var(--ink);
   text-decoration: underline;
 }
 .cost {

@@ -192,6 +192,7 @@ function groupLabel(group: UsageGroup, byPurpose: boolean): string {
 
 <template>
   <div class="settings">
+    <h1 data-testid="page-title">設定</h1>
     <p v-if="error" class="error" data-testid="error">{{ error }}</p>
 
     <template v-if="settings">
@@ -224,6 +225,7 @@ function groupLabel(group: UsageGroup, byPurpose: boolean): string {
 
       <section>
         <h2>單價(美元/百萬 token)</h2>
+        <div class="table-scroll">
         <table>
           <thead>
             <tr>
@@ -251,6 +253,7 @@ function groupLabel(group: UsageGroup, byPurpose: boolean): string {
             </tr>
           </tbody>
         </table>
+        </div>
         <button type="button" data-testid="price-add" @click="addPrice">新增</button>
         <button type="button" data-testid="prices-save" @click="savePrices">儲存</button>
       </section>
@@ -363,7 +366,11 @@ section {
   margin-bottom: 1.5rem;
 }
 h2 {
-  font-size: 1.05rem;
+  font-size: 16px;
+  font-weight: 600;
+}
+.table-scroll {
+  overflow-x: auto;
 }
 label {
   margin-right: 0.75rem;

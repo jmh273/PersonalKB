@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { createPinia } from 'pinia'
+import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory } from 'vue-router'
 
@@ -19,6 +19,7 @@ import * as docs from '../../src/services/documents'
 import type { DocScanResult, DocSourceFile } from '../../src/services/documents'
 import { createAppRouter } from '../../src/router'
 import DocumentImportView from '../../src/views/DocumentImportView.vue'
+import { useLibraryStore } from '../../src/stores/library'
 
 const m = vi.mocked(api)
 const d = vi.mocked(docs)
@@ -193,5 +194,40 @@ describe('DocumentImportView 匯入', () => {
     expect(w.get('[data-testid="import-btn"]').attributes('disabled')).toBeDefined()
     release([])
     await flushPromises()
+  })
+})
+
+describe('DocumentImportView 頁首(app-shell)', () => {
+  it('有麵包屑「資料 › 匯入文件」,「資料」連回 /', async () => {
+    const wrapper = await mountView()
+    expect(wrapper.find('[data-testid="breadcrumb"]').exists()).toBe(true)
+    const link = wrapper.get('[data-testid="breadcrumb-library"]')
+    expect(link.text()).toBe('資料')
+    expect(link.attributes('href')).toBe('/')
+    expect(wrapper.get('[data-testid="breadcrumb-current"]').text()).toBe('匯入文件')
+  })
+
+  it('一級標題「匯入文件」與說明句', async () => {
+    const wrapper = await mountView()
+    const title = wrapper.get('[data-testid="page-title"]')
+    expect(title.element.tagName).toBe('H1')
+    expect(title.text()).toBe('匯入文件')
+    expect(wrapper.get('[data-testid="page-desc"]').text()).toBe(
+      '貼上檔案或資料夾路徑,支援 PDF、Word、TXT、Markdown',
+    )
+  })
+
+  it('資料頁先選了分類 5 → 麵包屑「資料」回到 /?category=5', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useLibraryStore().currentCategoryId = 5
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/import/documents')
+    await router.isReady()
+    m.listCategories.mockResolvedValue([])
+    m.listItems.mockResolvedValue([])
+    const wrapper = mount(DocumentImportView, { global: { plugins: [pinia, router] } })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="breadcrumb-library"]').attributes('href')).toBe('/?category=5')
   })
 })

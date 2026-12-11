@@ -1,14 +1,44 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import { useRoute } from 'vue-router'
+import type { Section } from './router'
+
 const title = '個人知識庫'
+
+// 目前所屬的導覽區段來自路由的 meta 宣告,不靠網址字串推測
+const route = useRoute()
+const current = computed<Section | null>(() => route.meta.section ?? null)
+
+function ariaCurrent(section: Section): 'true' | undefined {
+  return current.value === section ? 'true' : undefined
+}
 </script>
 
 <template>
   <header class="app-header">
     <RouterLink to="/" class="app-title">{{ title }}</RouterLink>
     <nav class="app-nav">
-      <RouterLink to="/" data-testid="nav-library">資料</RouterLink>
-      <RouterLink to="/ask" data-testid="nav-ask">問答</RouterLink>
-      <RouterLink to="/settings" data-testid="nav-settings">設定</RouterLink>
+      <RouterLink
+        to="/"
+        data-testid="nav-library"
+        :class="{ 'is-current': current === 'library' }"
+        :aria-current="ariaCurrent('library')"
+        >資料</RouterLink
+      >
+      <RouterLink
+        to="/ask"
+        data-testid="nav-ask"
+        :class="{ 'is-current': current === 'ask' }"
+        :aria-current="ariaCurrent('ask')"
+        >問答</RouterLink
+      >
+      <RouterLink
+        to="/settings"
+        data-testid="nav-settings"
+        :class="{ 'is-current': current === 'settings' }"
+        :aria-current="ariaCurrent('settings')"
+        >設定</RouterLink
+      >
     </nav>
   </header>
   <main class="app-main">
@@ -17,39 +47,107 @@ const title = '個人知識庫'
 </template>
 
 <style>
+:root {
+  --ink: #1e2a32;
+  --paper: #ffffff;
+  --bar: #f3f5f7;
+  --accent: #2f5d7c;
+  --muted: #66737d;
+  --line: #d5dce1;
+  --font: 'Microsoft JhengHei UI', 'Microsoft JhengHei', system-ui, sans-serif;
+  --page-pad-x: 1.5rem;
+  --content-max: 72rem;
+}
 body {
   margin: 0;
-  font-family: system-ui, 'Microsoft JhengHei', sans-serif;
-  color: #1f2328;
+  font-family: var(--font);
+  color: var(--ink);
+  background: var(--paper);
 }
 .app-header {
   display: flex;
-  gap: 1.5rem;
-  align-items: baseline;
-  padding: 0.6rem 1rem;
-  border-bottom: 1px solid #d8dee4;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 3rem;
+  row-gap: 0.25rem;
+  padding: 0 var(--page-pad-x);
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
 }
 .app-title {
-  font-weight: 600;
-  color: inherit;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
   text-decoration: none;
 }
 .app-nav {
   display: flex;
-  gap: 1rem;
+  gap: 1.75rem;
+  font-size: 15px;
 }
 .app-nav a {
-  color: inherit;
+  padding: 0.75rem 0;
+  border-bottom: 3px solid transparent;
+  color: var(--ink);
+  font-weight: 400;
   text-decoration: none;
 }
-.app-nav a.router-link-exact-active {
+.app-nav a.is-current {
+  border-bottom-color: var(--accent);
   font-weight: 600;
 }
 .app-main {
-  padding: 1rem;
+  box-sizing: content-box;
+  max-width: var(--content-max);
+  padding: 1.25rem var(--page-pad-x) 2rem;
+}
+h1 {
+  margin: 0 0 0.25rem;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.page-desc {
+  margin: 0 0 1.25rem;
+  color: var(--muted);
+}
+button,
+a.button {
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--muted);
+  border-radius: 2px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  text-decoration: none;
 }
 button {
   cursor: pointer;
+}
+button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+button.primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+input:not([type='checkbox']):not([type='radio']),
+select,
+textarea {
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--muted);
+  border-radius: 2px;
+  font: inherit;
+}
+input[type='radio'],
+input[type='checkbox'] {
+  accent-color: var(--accent);
+}
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 .error {
   color: #b42318;

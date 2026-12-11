@@ -1,4 +1,4 @@
-import { createRouter, createWebHistory } from 'vue-router'
+import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import LibraryView from './views/LibraryView.vue'
 import ImportView from './views/ImportView.vue'
 import DocumentImportView from './views/DocumentImportView.vue'
@@ -7,14 +7,23 @@ import PlayerView from './views/PlayerView.vue'
 import AskView from './views/AskView.vue'
 import SettingsView from './views/SettingsView.vue'
 
-export const routes = [
-  { path: '/', name: 'library', component: LibraryView },
-  { path: '/import', name: 'import', component: ImportView },
-  { path: '/import/documents', name: 'import-documents', component: DocumentImportView },
-  { path: '/items/:id/play', name: 'player', component: PlayerView },
-  { path: '/items/:id/view', name: 'document', component: DocumentView },
-  { path: '/ask', name: 'ask', component: AskView },
-  { path: '/settings', name: 'settings', component: SettingsView },
+// 每條路由所屬的導覽區段;頂列依它標示「目前位置」,不靠網址字串推測。
+export type Section = 'library' | 'ask' | 'settings'
+
+declare module 'vue-router' {
+  interface RouteMeta {
+    section?: Section
+  }
+}
+
+export const routes: RouteRecordRaw[] = [
+  { path: '/', name: 'library', component: LibraryView, meta: { section: 'library' } },
+  { path: '/import', name: 'import', component: ImportView, meta: { section: 'library' } },
+  { path: '/import/documents', name: 'import-documents', component: DocumentImportView, meta: { section: 'library' } },
+  { path: '/items/:id/play', name: 'player', component: PlayerView, meta: { section: 'library' } },
+  { path: '/items/:id/view', name: 'document', component: DocumentView, meta: { section: 'library' } },
+  { path: '/ask', name: 'ask', component: AskView, meta: { section: 'ask' } },
+  { path: '/settings', name: 'settings', component: SettingsView, meta: { section: 'settings' } },
 ]
 
 export function createAppRouter(history = createWebHistory()) {

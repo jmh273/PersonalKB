@@ -253,3 +253,12 @@ describe('AskView 文件出處', () => {
     expect(rec.find('[data-testid="source-location"]').exists()).toBe(false)
   })
 })
+
+describe('AskView 頁首(app-shell)', () => {
+  it('一級標題是「問答」', async () => {
+    const wrapper = await mountView()
+    const title = wrapper.get('[data-testid="page-title"]')
+    expect(title.element.tagName).toBe('H1')
+    expect(title.text()).toBe('問答')
+  })
+})

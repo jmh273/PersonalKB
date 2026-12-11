@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { createPinia } from 'pinia'
+import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../src/services/api', () => ({
@@ -16,6 +16,7 @@ import type { ScanResult, SourceGroup } from '../../src/services/api'
 import { createMemoryHistory } from 'vue-router'
 import { createAppRouter } from '../../src/router'
 import ImportView from '../../src/views/ImportView.vue'
+import { useLibraryStore } from '../../src/stores/library'
 
 const m = vi.mocked(api)
 
@@ -222,5 +223,40 @@ describe('ImportView 改用文件匯入', () => {
     await read(w)
     expect(w.find('[data-testid="group-只有字幕"] [data-testid="to-documents"]').exists()).toBe(false)
     expect(w.find('[data-testid="group-訪談"] [data-testid="to-documents"]').exists()).toBe(true)
+  })
+})
+
+describe('ImportView 頁首(app-shell)', () => {
+  it('有麵包屑「資料 › 匯入錄音」,「資料」連回 /', async () => {
+    const wrapper = await mountView()
+    expect(wrapper.find('[data-testid="breadcrumb"]').exists()).toBe(true)
+    const link = wrapper.get('[data-testid="breadcrumb-library"]')
+    expect(link.text()).toBe('資料')
+    expect(link.attributes('href')).toBe('/')
+    expect(wrapper.get('[data-testid="breadcrumb-current"]').text()).toBe('匯入錄音')
+  })
+
+  it('一級標題「匯入錄音」與說明句', async () => {
+    const wrapper = await mountView()
+    const title = wrapper.get('[data-testid="page-title"]')
+    expect(title.element.tagName).toBe('H1')
+    expect(title.text()).toBe('匯入錄音')
+    expect(wrapper.get('[data-testid="page-desc"]').text()).toBe(
+      '貼上錄音資料夾或其中一個檔案的路徑,匯入 MP3 與潤稿文字(SRT 字幕可有可無)',
+    )
+  })
+
+  it('資料頁先選了分類 5 → 麵包屑「資料」回到 /?category=5', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useLibraryStore().currentCategoryId = 5
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/import')
+    await router.isReady()
+    m.listCategories.mockResolvedValue([])
+    m.listItems.mockResolvedValue([])
+    const wrapper = mount(ImportView, { global: { plugins: [pinia, router] } })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="breadcrumb-library"]').attributes('href')).toBe('/?category=5')
   })
 })
