@@ -43,7 +43,7 @@
     11  [SMOKE-VERSION]  version mismatch (health-check output or health endpoint)
     12  [SMOKE-START]    the server exited early or never became healthy
     13  [SMOKE-DATA]     creating a category, reading it back, its folder, the settings write-and-read-back, the
-                        document or PDF scan/import/read-back, or the conversation and speech route checks failed
+                        document, concept graph or PDF scan/import/read-back, or the conversation and speech route checks failed
     14  [SMOKE-SELFTEST] --self-test exited with a non-zero code or did not print "self-test ok"
     20  [SMOKE-ERROR]    unexpected error in this script
 
@@ -284,6 +284,46 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
             throw (New-SmokeError 13 ("[SMOKE-DATA] the document read-back has " + $docLines.Count + " lines or a wrong first line"))
         }
         Write-Host "[SMOKE-DATA] ok: document imported and read back (3 lines)"
+
+        # Concept graph: import a tiny graph into the same category (source s1 = the document imported above, source s2
+        # matches nothing), read it back, check the category flag, and check that a second import without replace is refused.
+        $graphUrl = $base + $ApiBase + "/categories/" + $created.id + "/graph"
+        $graphJson = '{"format":"pkb-concept-graph","version":1,"sources":[{"id":"s1","file":"smoke-doc.txt"},{"id":"s2","file":"missing.txt"}],"concepts":[{"id":"alpha","label":"alpha","refs":[{"source":"s1","line_from":1,"line_to":1}]},{"id":"beta","label":"beta","refs":[{"source":"s2","line_from":1,"line_to":1}]}],"relations":[{"from":"alpha","to":"beta","type":"belongs_to"}]}'
+        [byte[]]$graphBytes = [System.Text.Encoding]::ASCII.GetBytes($graphJson)
+        try {
+            $graphPut = Invoke-SmokeHttp $graphUrl "Put" "application/json" $graphBytes
+            $graphGet = Invoke-SmokeHttp $graphUrl "Get" $null $null
+            $graphCategory = Invoke-SmokeHttp ($base + $ApiBase + "/categories/" + $created.id) "Get" $null $null
+            $graphAgain = Invoke-SmokeHttp $graphUrl "Put" "application/json" $graphBytes
+        } catch {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the concept graph requests failed (is the concept graph route in this bundle?): " + $_.Exception.Message))
+        }
+        if ($graphPut.Status -ne 200) {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the concept graph import answered " + $graphPut.Status + " (expected 200; is the concept graph route in this bundle, can kb_files write a file in the frozen build?). Body: " + $graphPut.Body))
+        }
+        $graphResult = $graphPut.Body | ConvertFrom-Json
+        $graphMissing = @($graphResult.unmatched.files)
+        if ($graphResult.concepts -ne 2 -or $graphResult.relations -ne 1 -or $graphResult.unmatched.concepts -ne 1 -or $graphMissing.Count -ne 1 -or $graphMissing[0] -ne "missing.txt") {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the concept graph import result does not match. Body: " + $graphPut.Body))
+        }
+        if ($graphGet.Status -ne 200) {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] reading the concept graph back answered " + $graphGet.Status + " (expected 200). Body: " + $graphGet.Body))
+        }
+        $graphRead = $graphGet.Body | ConvertFrom-Json
+        $graphSources = @($graphRead.sources)
+        $graphS1 = @($graphSources | Where-Object { $_.id -eq "s1" })
+        $graphS2 = @($graphSources | Where-Object { $_.id -eq "s2" })
+        if (@($graphRead.concepts).Count -ne 2 -or $graphS1.Count -ne 1 -or $graphS2.Count -ne 1 -or $graphS1[0].item_id -ne $imported[0].item_id -or $null -ne $graphS2[0].item_id) {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the concept graph read-back does not match (source s1 must point at the imported document, s2 at nothing). Body: " + $graphGet.Body))
+        }
+        $graphCategoryRead = $graphCategory.Body | ConvertFrom-Json
+        if ($graphCategory.Status -ne 200 -or $graphCategoryRead.has_graph -ne $true) {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the category does not report has_graph after the concept graph import. Body: " + $graphCategory.Body))
+        }
+        if ($graphAgain.Status -ne 409) {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] a second concept graph import without replace answered " + $graphAgain.Status + " (expected 409). Body: " + $graphAgain.Body))
+        }
+        Write-Host "[SMOKE-DATA] ok: concept graph imported, read back (source matched to the document), has_graph true, repeat import refused"
 
         # PDF with a predefined CMap: the bytes come from the base64 block at the top, in another folder of the
         # throw-away data directory. Without pdfminer's CMap data files in the bundle the text cannot be extracted.

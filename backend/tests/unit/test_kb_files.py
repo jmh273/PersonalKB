@@ -265,3 +265,62 @@ def test_remove_empty_category_dir_and_rename_case_only(kb: Path) -> None:
     assert [p.name for p in kb.iterdir()] == ["work"]
     kb_files.remove_category_dir("work")
     assert list(kb.iterdir()) == []
+
+
+# --- 單檔原子寫入與刪除(knowledge-graph 3.1) ---
+
+
+def test_write_file_atomic_writes_the_exact_bytes_and_leaves_no_temp(kb: Path) -> None:
+    (kb / "中醫").mkdir()
+    target = kb / "中醫" / ".pkb-graph.json"
+    data = b"\xef\xbb\xbf{\"a\": 1}\r\n\x00\xff"
+    kb_files.write_file_atomic(target, data)
+    assert target.read_bytes() == data
+    assert sorted(p.name for p in (kb / "中醫").iterdir()) == [".pkb-graph.json"]
+
+
+def test_write_file_atomic_replaces_an_existing_file_entirely(kb: Path) -> None:
+    (kb / "中醫").mkdir()
+    target = kb / "中醫" / ".pkb-graph.json"
+    target.write_bytes(b"old old old old old")
+    kb_files.write_file_atomic(target, b"new")
+    assert target.read_bytes() == b"new"
+
+
+def test_write_file_atomic_failure_keeps_the_old_file_and_removes_the_temp(
+    kb: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (kb / "中醫").mkdir()
+    target = kb / "中醫" / ".pkb-graph.json"
+    target.write_bytes(b"old")
+
+    def boom(src: object, dst: object) -> None:
+        raise OSError(5, "注入的失敗")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(KbFileError):
+        kb_files.write_file_atomic(target, b"new")
+    assert target.read_bytes() == b"old"
+    assert sorted(p.name for p in (kb / "中醫").iterdir()) == [".pkb-graph.json"]
+
+
+def test_write_file_atomic_outside_the_knowledge_base_is_refused(kb: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "elsewhere" / "x.json"
+    outside.parent.mkdir()
+    with pytest.raises(OutsideKnowledgeBaseError):
+        kb_files.write_file_atomic(outside, b"x")
+    assert list(outside.parent.iterdir()) == []
+
+
+def test_remove_file_removes_ignores_missing_and_refuses_outside(kb: Path, tmp_path: Path) -> None:
+    (kb / "中醫").mkdir()
+    target = kb / "中醫" / ".pkb-graph.json"
+    target.write_bytes(b"x")
+    kb_files.remove_file(target)
+    assert not target.exists()
+    kb_files.remove_file(target)  # 不存在不算錯
+    outside = tmp_path / "keep.json"
+    outside.write_bytes(b"keep")
+    with pytest.raises(OutsideKnowledgeBaseError):
+        kb_files.remove_file(outside)
+    assert outside.read_bytes() == b"keep"

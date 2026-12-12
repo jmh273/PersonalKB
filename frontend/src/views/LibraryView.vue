@@ -69,6 +69,12 @@ const heading = computed(() => {
   return store.categories.find((c) => c.id === store.currentCategoryId)?.name ?? '資料'
 })
 
+// 目前選的分類有概念圖時,清單標題列多一個「概念圖」入口;選「全部」時沒有
+const graphCategoryId = computed(() => {
+  const category = store.categories.find((c) => c.id === store.currentCategoryId)
+  return category?.has_graph ? category.id : null
+})
+
 function select(id: number | null): void {
   void router.push(id === null ? { path: '/' } : { path: '/', query: { category: String(id) } })
 }
@@ -92,6 +98,13 @@ function select(id: number | null): void {
         <RouterLink to="/import" class="button import-first" data-testid="import-link">匯入錄音</RouterLink>
         <RouterLink to="/import/documents" class="button" data-testid="import-documents-link"
           >匯入文件</RouterLink
+        >
+        <RouterLink
+          v-if="graphCategoryId !== null"
+          :to="{ path: `/categories/${graphCategoryId}/graph` }"
+          class="button"
+          data-testid="concept-graph-link"
+          >概念圖</RouterLink
         >
       </div>
       <p v-if="store.error" class="error" data-testid="error">{{ store.error }}</p>

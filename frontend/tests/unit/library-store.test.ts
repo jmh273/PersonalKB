@@ -41,12 +41,12 @@ beforeEach(() => {
 describe('library store', () => {
   it('新增分類後重新讀取分類清單(不只信回應)', async () => {
     const store = useLibraryStore()
-    m.createCategory.mockResolvedValue({ id: 1, name: '會議', item_count: 0 })
-    m.listCategories.mockResolvedValue([{ id: 1, name: '會議', item_count: 0 }])
+    m.createCategory.mockResolvedValue({ id: 1, name: '會議', item_count: 0, has_graph: false })
+    m.listCategories.mockResolvedValue([{ id: 1, name: '會議', item_count: 0, has_graph: false }])
     await store.addCategory('會議')
     expect(m.createCategory).toHaveBeenCalledWith('會議')
     expect(m.listCategories).toHaveBeenCalledTimes(1)
-    expect(store.categories).toEqual([{ id: 1, name: '會議', item_count: 0 }])
+    expect(store.categories).toEqual([{ id: 1, name: '會議', item_count: 0, has_graph: false }])
   })
 
   it('移動後項目清單重新讀取', async () => {
@@ -73,7 +73,7 @@ describe('library store', () => {
     m.renameCategory.mockRejectedValueOnce(new Error('名稱已存在'))
     await store.renameCategory(1, 'x')
     expect(store.error).toBe('名稱已存在')
-    m.renameCategory.mockResolvedValue({ id: 1, name: 'y', item_count: 0 })
+    m.renameCategory.mockResolvedValue({ id: 1, name: 'y', item_count: 0, has_graph: false })
     await store.renameCategory(1, 'y')
     expect(store.error).toBe('')
   })

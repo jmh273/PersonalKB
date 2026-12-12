@@ -1,4 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createPinia } from 'pinia'
 import { describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory } from 'vue-router'
@@ -51,13 +54,14 @@ describe('區段宣告', () => {
     }
   })
 
-  it('各路由的區段與字面值表一致,且路由數為 7', () => {
+  it('各路由的區段與字面值表一致,且路由數為 8', () => {
     const expected: Record<string, string> = {
       '/': 'library',
       '/import': 'library',
       '/import/documents': 'library',
       '/items/:id/play': 'library',
       '/items/:id/view': 'library',
+      '/categories/:id/graph': 'library',
       '/ask': 'ask',
       '/settings': 'settings',
     }
@@ -67,12 +71,12 @@ describe('區段宣告', () => {
       expect(route?.meta?.section, `路由 ${path} 的區段`).toBe(section)
     }
     // 新增路由時此條紅,提醒補上面的表
-    expect(routes.length).toBe(7)
+    expect(routes.length).toBe(8)
   })
 })
 
 describe('導覽標示目前區段', () => {
-  it.each(['/', '/import', '/import/documents', '/items/3/play', '/items/3/view'])(
+  it.each(['/', '/import', '/import/documents', '/items/3/play', '/items/3/view', '/categories/3/graph'])(
     '%s 時只有「資料」是目前區段',
     async (path) => {
       const wrapper = await mountAt(path)
@@ -137,6 +141,7 @@ describe('版面模式(ask-layout-scroll)', () => {
       '/import/documents': undefined,
       '/items/:id/play': undefined,
       '/items/:id/view': undefined,
+      '/categories/:id/graph': undefined,
       '/ask': 'fill',
       '/settings': undefined,
     }
@@ -163,5 +168,49 @@ describe('版面模式(ask-layout-scroll)', () => {
     expect(kids.map((k) => k.tagName)).toEqual(['HEADER', 'MAIN'])
     expect(kids[0].classList.contains('app-header')).toBe(true)
     expect(kids[1].classList.contains('app-main')).toBe(true)
+  })
+})
+
+// knowledge-graph 4.3:概念圖頁四個新檔的樣式宣告掃描。
+// 盲區:只證明原始碼文字不含禁字、有單欄規則,不證明瀏覽器真的這樣排版;
+// 它讀原始碼文字、不在 import graph 上,`vitest related` 不會選到它,動到這四個檔就要另外跑它。
+describe('概念圖頁樣式宣告(knowledge-graph)', () => {
+  const FILES = [
+    'components/ConceptIndex.vue',
+    'components/ConceptEgoGraph.vue',
+    'components/ConceptCard.vue',
+    'views/ConceptGraphView.vue',
+  ]
+  function read(file: string): string {
+    return readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../src', file), 'utf8')
+  }
+
+  it.each(FILES)('%s 不含強調色、陰影、漸層與 v-html', (file) => {
+    const src = read(file).toLowerCase()
+    for (const banned of ['--accent', '#2f5d7c', 'box-shadow', 'gradient', 'v-html', 'innerhtml']) {
+      expect(src.includes(banned), `${file} 含 ${banned}`).toBe(false)
+    }
+  })
+
+  it('概念圖頁有三欄 grid 與 ≤ 60rem 的單欄規則', () => {
+    const src = read('views/ConceptGraphView.vue')
+    expect(src).toContain('grid-template-columns: 14rem minmax(0, 1fr) 22rem')
+    expect(src).toContain('@media (max-width: 60rem)')
+    expect(src).toContain('min-height: 28rem')
+  })
+
+  it('放射狀圖中心:墨色底、白字(盲區:只掃原始碼文字,不證明實際渲染)', () => {
+    const src = read('components/ConceptEgoGraph.vue')
+    const body = (selector: string): string => {
+      const m = new RegExp(`${selector.replace(/[.]/g, '\\.')}\\s*\\{([^}]*)\\}`).exec(src)
+      expect(m, `找不到 ${selector}`).not.toBeNull()
+      return m?.[1] ?? ''
+    }
+    expect(body('.center rect')).toMatch(/fill:\s*var\(--ink\)\s*;/)
+    expect(body('.center text')).toMatch(/fill:\s*#fff\s*;/)
+  })
+
+  it('四個檔都存在(防止掃描對象被改名後測試仍綠)', () => {
+    for (const file of FILES) expect(read(file).length).toBeGreaterThan(100)
   })
 })

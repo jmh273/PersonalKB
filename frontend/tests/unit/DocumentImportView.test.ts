@@ -36,8 +36,8 @@ async function mountView(
   scan?: DocScanResult,
   url = '/import/documents',
   categories = [
-    { id: 1, name: '講義', item_count: 0 },
-    { id: 2, name: '專案', item_count: 0 },
+    { id: 1, name: '講義', item_count: 0, has_graph: false },
+    { id: 2, name: '專案', item_count: 0, has_graph: false },
   ],
 ) {
   m.listCategories.mockResolvedValue(categories)

@@ -80,8 +80,8 @@ function result(over: Partial<AskResult> = {}): AskResult {
 
 async function mountView() {
   cats.listCategories.mockResolvedValue([
-    { id: 1, name: '會議', item_count: 2 },
-    { id: 2, name: '講座', item_count: 1 },
+    { id: 1, name: '會議', item_count: 2, has_graph: false },
+    { id: 2, name: '講座', item_count: 1, has_graph: false },
   ])
   conv.listConversations.mockResolvedValue([])
   settings.getSettings.mockResolvedValue({
@@ -99,8 +99,8 @@ async function mountView() {
 // 與 mountView 相同,但保留呼叫端先設好的 listConversations 回傳
 async function mountView2() {
   cats.listCategories.mockResolvedValue([
-    { id: 1, name: '會議', item_count: 2 },
-    { id: 2, name: '講座', item_count: 1 },
+    { id: 1, name: '會議', item_count: 2, has_graph: false },
+    { id: 2, name: '講座', item_count: 1, has_graph: false },
   ])
   settings.getSettings.mockResolvedValue({
     key: { state: 'set', last4: 'abcd' },
@@ -476,7 +476,7 @@ describe('AskView 語音輸入(只填入輸入框、不自動送出)', () => {
 
   async function mountWithSpeech(over: Parameters<typeof fakeEnv>[0]) {
     const fake = fakeEnv(over)
-    cats.listCategories.mockResolvedValue([{ id: 1, name: '會議', item_count: 2 }])
+    cats.listCategories.mockResolvedValue([{ id: 1, name: '會議', item_count: 2, has_graph: false }])
     conv.listConversations.mockResolvedValue([])
     const wrapper = mount(AskView, {
       props: { speechEnv: fake.env },

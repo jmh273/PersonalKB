@@ -10,6 +10,7 @@ export interface Category {
   id: number
   name: string
   item_count: number
+  has_graph: boolean
 }
 
 export type DocType = 'pdf' | 'docx' | 'txt' | 'md'

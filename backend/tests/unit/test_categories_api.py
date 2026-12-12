@@ -173,11 +173,100 @@ async def test_list_is_sorted_by_name_and_carries_item_count(
     rows = [row for row in (await client.get(URL)).json() if row["name"].startswith("sort-")]
     # 不分大小寫排序:alpha 在 Bravo 之前(逐字元比大小寫的話 B 會排在 a 之前)
     assert rows == [
-        {"id": alpha, "name": "sort-alpha", "item_count": 0},
-        {"id": bravo, "name": "sort-Bravo", "item_count": 1},
+        {"id": alpha, "name": "sort-alpha", "item_count": 0, "has_graph": False},
+        {"id": bravo, "name": "sort-Bravo", "item_count": 1, "has_graph": False},
     ]
 
 
 async def test_unknown_category_is_404(client: AsyncClient, kb_dir: Path) -> None:
     assert (await client.get(f"{URL}999999")).status_code == 404
     assert (await client.delete(f"{URL}999999")).status_code == 404
+
+
+# --- 概念圖(knowledge-graph 3.5) ---
+
+GRAPH_BYTES = (
+    '{"format":"pkb-concept-graph","version":1,"concepts":[{"id":"a","label":"甲"}]}'.encode()
+)
+
+
+async def _put_graph(client: AsyncClient, category_id: int) -> None:
+    response = await client.put(
+        f"{URL}{category_id}/graph", content=GRAPH_BYTES, headers={"Content-Type": "application/json"}
+    )
+    assert response.status_code == 200, response.text
+
+
+async def test_has_graph_is_true_only_for_categories_with_a_graph_file(client: AsyncClient, kb_dir: Path) -> None:
+    with_graph = await _create(client, "kg-中醫")
+    without = await _create(client, "kg-會議")
+    await _put_graph(client, with_graph)
+    rows = {row["name"]: row for row in (await client.get(URL)).json() if row["name"].startswith("kg-")}
+    assert rows["kg-中醫"]["has_graph"] is True
+    assert rows["kg-會議"]["has_graph"] is False
+    assert (await client.get(f"{URL}{with_graph}")).json()["has_graph"] is True
+    assert (await client.get(f"{URL}{without}")).json()["has_graph"] is False
+
+
+async def test_create_and_rename_responses_carry_has_graph(client: AsyncClient, kb_dir: Path) -> None:
+    (kb_dir / "kg-舊資料夾").mkdir(parents=True)
+    (kb_dir / "kg-舊資料夾" / ".pkb-graph.json").write_bytes(GRAPH_BYTES)
+    created = await client.post(URL, json={"name": "kg-舊資料夾"})
+    assert created.status_code == 201
+    assert created.json()["has_graph"] is True  # 沿用既有資料夾,資料夾內已有概念圖
+    plain = await client.post(URL, json={"name": "kg-新"})
+    assert plain.json()["has_graph"] is False
+    renamed = await client.patch(f"{URL}{plain.json()['id']}", json={"name": "kg-新改"})
+    assert renamed.status_code == 200
+    assert renamed.json()["has_graph"] is False
+
+
+async def test_list_with_a_relative_kb_location_still_answers_with_all_false(
+    client: AsyncClient, kb_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _create(client, "kg-位置")
+    monkeypatch.setattr(settings, "KB_DIR", "relative\\kb")
+    response = await client.get(URL)
+    assert response.status_code == 200
+    rows = response.json()
+    assert rows and all(row["has_graph"] is False for row in rows)
+    single = await client.get(f"{URL}{rows[0]['id']}")
+    assert single.status_code == 200 and single.json()["has_graph"] is False
+
+
+async def test_delete_of_an_empty_category_with_a_graph_is_blocked_and_names_the_graph(
+    client: AsyncClient, kb_dir: Path
+) -> None:
+    category_id = await _create(client, "中醫")
+    await _put_graph(client, category_id)
+    response = await client.delete(f"{URL}{category_id}")
+    assert response.status_code == 409
+    assert response.json()["detail"] == "分類「中醫」有概念圖,請先刪除概念圖"
+    assert (kb_dir / "中醫" / ".pkb-graph.json").read_bytes() == GRAPH_BYTES
+    assert (await client.get(f"{URL}{category_id}")).status_code == 200
+    # 先刪概念圖就能刪分類
+    assert (await client.delete(f"{URL}{category_id}/graph")).status_code == 204
+    assert (await client.delete(f"{URL}{category_id}")).status_code == 204
+    assert not (kb_dir / "中醫").exists()
+
+
+async def test_delete_with_items_and_a_graph_reports_the_items_first(client: AsyncClient, kb_dir: Path) -> None:
+    category_id = await _create(client, "kg-又有資料")
+    await _add_items(category_id, ["甲"])
+    await _put_graph(client, category_id)
+    response = await client.delete(f"{URL}{category_id}")
+    assert response.status_code == 409
+    assert "1 筆資料" in response.json()["detail"]
+    assert "概念圖" not in response.json()["detail"]
+    assert (kb_dir / "kg-又有資料" / ".pkb-graph.json").exists()
+
+
+async def test_rename_carries_the_graph_along_with_the_folder(client: AsyncClient, kb_dir: Path) -> None:
+    category_id = await _create(client, "kg-舊名")
+    await _put_graph(client, category_id)
+    renamed = await client.patch(f"{URL}{category_id}", json={"name": "kg-新名"})
+    assert renamed.status_code == 200
+    assert renamed.json()["has_graph"] is True
+    assert (kb_dir / "kg-新名" / ".pkb-graph.json").read_bytes() == GRAPH_BYTES
+    assert not (kb_dir / "kg-舊名").exists()
+    assert (await client.get(f"{URL}{category_id}/graph")).status_code == 200

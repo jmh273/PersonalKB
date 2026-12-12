@@ -16,6 +16,14 @@ def item_file_path(category_name: str, title: str, role: str) -> Path:
     return category_dir(category_name) / (title + ALL_ROLE_SUFFIX[role])
 
 
+GRAPH_FILE_NAME = ".pkb-graph.json"
+
+
+def graph_file_path(category_name: str) -> Path:
+    """分類的概念圖檔:`<知識庫位置>\\<分類名稱>\\.pkb-graph.json`(design D1;以 `.` 開頭,不會與任何項目的檔名相撞)。"""
+    return category_dir(category_name) / GRAPH_FILE_NAME
+
+
 def temp_path(path: Path) -> Path:
     return path.with_name(path.name + PKB_TMP_SUFFIX)
 

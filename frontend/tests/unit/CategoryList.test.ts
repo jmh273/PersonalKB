@@ -21,8 +21,8 @@ async function mountList() {
   setActivePinia(pinia)
   const store = useLibraryStore()
   store.categories = [
-    { id: 1, name: '會議', item_count: 2 },
-    { id: 2, name: '講座', item_count: 0 },
+    { id: 1, name: '會議', item_count: 2, has_graph: false },
+    { id: 2, name: '講座', item_count: 0, has_graph: false },
   ]
   const wrapper = mount(CategoryList, { props: { selectedId: null }, global: { plugins: [pinia] } })
   await flushPromises()

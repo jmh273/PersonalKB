@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.services.library.kb_location import is_inside, kb_root
-from app.services.library.roles import PKB_BAK_SUFFIX, PKB_DEL_SUFFIX
+from app.services.library.roles import PKB_BAK_SUFFIX, PKB_DEL_SUFFIX, PKB_TMP_SUFFIX
 from app.version import runtime_path
 
 JOURNAL_DIR_NAME = "kb-journal"
@@ -119,6 +119,51 @@ def remove_category_dir(name: str) -> None:
         os.rmdir(target)
     except OSError as exc:
         raise KbFileError(f"無法刪除資料夾「{name}」:{_reason(exc)}") from exc
+
+
+# --- 單檔寫入與刪除 ---
+
+
+def write_file_atomic(target: Path, data: bytes) -> None:
+    """把位元組寫成單一檔案:同資料夾先寫 `<target>.pkb-tmp`(fsync),再 `os.replace` 換上去。
+
+    `os.replace` 在同一磁碟區是原子的:取代時舊檔要嘛完整保留、要嘛完整換新。任一步失敗就刪暫存檔
+    (刪不掉就留著,不掩蓋原錯誤),丟出 KbFileError。
+    """
+    _require_inside(target)
+    scratch = target.with_name(target.name + PKB_TMP_SUFFIX)
+    _require_inside(scratch)
+    try:
+        with scratch.open("wb") as writer:
+            writer.write(data)
+            writer.flush()
+            os.fsync(writer.fileno())
+        os.replace(scratch, target)
+    except OSError as exc:
+        try:
+            os.remove(scratch)
+        except OSError:
+            pass
+        raise KbFileError(f"無法寫入檔案「{target.name}」:{_reason(exc)}") from exc
+
+
+def remove_file(target: Path, *, sleep_fn: SleepFn | None = None) -> None:
+    """刪除單一檔案;不存在不算錯;被占用時重試(5 次、間隔 200 ms)後丟 KbFileError。"""
+    _require_inside(target)
+    do_sleep = sleep_fn or time.sleep
+    for attempt in range(RETRY_ATTEMPTS):
+        try:
+            os.remove(target)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) in SHARING_VIOLATION_CODES and attempt < RETRY_ATTEMPTS - 1:
+                do_sleep(RETRY_DELAY_S)
+                continue
+            raise KbFileError(f"無法刪除檔案「{target.name}」(可能正被其他程式使用):{_reason(exc)}") from exc
+        except OSError as exc:
+            raise KbFileError(f"無法刪除檔案「{target.name}」:{_reason(exc)}") from exc
 
 
 # --- 複製 ---

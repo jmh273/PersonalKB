@@ -5,6 +5,7 @@ from app.routers import (
     categories,
     conversations,
     documents,
+    graph,
     imports,
     index,
     items,
@@ -15,6 +16,7 @@ from app.routers import (
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(categories.router)
+api_router.include_router(graph.router)
 api_router.include_router(imports.router)
 api_router.include_router(documents.router)
 api_router.include_router(items.router)

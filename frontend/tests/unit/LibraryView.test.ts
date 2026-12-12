@@ -53,8 +53,8 @@ function item(over: Partial<Item> & { id: number }): Item {
 
 async function mountView(items: Item[], url = '/', opts: { keepIndex?: boolean } = {}) {
   m.listCategories.mockResolvedValue([
-    { id: 1, name: '會議', item_count: items.length },
-    { id: 2, name: '講座', item_count: 0 },
+    { id: 1, name: '會議', item_count: items.length, has_graph: false },
+    { id: 2, name: '講座', item_count: 0, has_graph: false },
   ])
   m.listItems.mockResolvedValue(items)
   if (!opts.keepIndex) ix.getIndexStatus.mockResolvedValue(status())
@@ -343,5 +343,44 @@ describe('LibraryView 左欄只選取(settings-tabs)', () => {
     const link = wrapper.get('[data-testid="manage-categories-link"]')
     expect(link.attributes('href')).toBe('/settings?tab=categories')
     expect(link.text()).toBe('管理分類')
+  })
+})
+
+describe('LibraryView 概念圖入口(knowledge-graph)', () => {
+  async function mountWithGraph(hasGraph: boolean, url: string) {
+    ix.getIndexStatus.mockResolvedValue(status())
+    m.listCategories.mockResolvedValue([
+      { id: 1, name: '中醫', item_count: 0, has_graph: hasGraph },
+      { id: 2, name: '會議', item_count: 0, has_graph: false },
+    ])
+    m.listItems.mockResolvedValue([])
+    const router = createAppRouter(createMemoryHistory())
+    await router.push(url)
+    await router.isReady()
+    const wrapper = mount(LibraryView, { global: { plugins: [createPinia(), router] } })
+    await flushPromises()
+    return wrapper
+  }
+
+  it('選到有概念圖的分類:「匯入文件」之後有「概念圖」,連到 /categories/1/graph', async () => {
+    const wrapper = await mountWithGraph(true, '/?category=1')
+    const link = wrapper.get('[data-testid="concept-graph-link"]')
+    expect(link.text()).toBe('概念圖')
+    expect(link.attributes('href')).toBe('/categories/1/graph')
+    const head = wrapper.get('.list-head').element
+    const order = [...head.querySelectorAll('[data-testid]')].map((e) => e.getAttribute('data-testid'))
+    expect(order.indexOf('concept-graph-link')).toBe(order.indexOf('import-documents-link') + 1)
+  })
+
+  it('選到沒有概念圖的分類 → 沒有「概念圖」', async () => {
+    const wrapper = await mountWithGraph(false, '/?category=1')
+    expect(wrapper.find('[data-testid="concept-graph-link"]').exists()).toBe(false)
+    const other = await mountWithGraph(true, '/?category=2')
+    expect(other.find('[data-testid="concept-graph-link"]').exists()).toBe(false)
+  })
+
+  it('選「全部」→ 不顯示(即使有分類有概念圖)', async () => {
+    const wrapper = await mountWithGraph(true, '/')
+    expect(wrapper.find('[data-testid="concept-graph-link"]').exists()).toBe(false)
   })
 })

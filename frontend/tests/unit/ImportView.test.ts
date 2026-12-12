@@ -31,8 +31,8 @@ function scanOf(groups: SourceGroup[], preselect: string | null = null): ScanRes
 async function mountView(
   scan?: ScanResult,
   categories = [
-    { id: 1, name: '會議', item_count: 0 },
-    { id: 2, name: '講座', item_count: 0 },
+    { id: 1, name: '會議', item_count: 0, has_graph: false },
+    { id: 2, name: '講座', item_count: 0, has_graph: false },
   ],
 ) {
   m.listCategories.mockResolvedValue(categories)

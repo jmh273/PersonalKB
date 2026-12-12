@@ -6,6 +6,7 @@ import DocumentView from './views/DocumentView.vue'
 import PlayerView from './views/PlayerView.vue'
 import AskView from './views/AskView.vue'
 import SettingsView from './views/SettingsView.vue'
+import ConceptGraphView from './views/ConceptGraphView.vue'
 
 // 每條路由所屬的導覽區段;頂列依它標示「目前位置」,不靠網址字串推測。
 export type Section = 'library' | 'ask' | 'settings'
@@ -24,6 +25,7 @@ export const routes: RouteRecordRaw[] = [
   { path: '/import/documents', name: 'import-documents', component: DocumentImportView, meta: { section: 'library' } },
   { path: '/items/:id/play', name: 'player', component: PlayerView, meta: { section: 'library' } },
   { path: '/items/:id/view', name: 'document', component: DocumentView, meta: { section: 'library' } },
+  { path: '/categories/:id/graph', name: 'concept-graph', component: ConceptGraphView, meta: { section: 'library' } },
   { path: '/ask', name: 'ask', component: AskView, meta: { section: 'ask', layout: 'fill' } },
   { path: '/settings', name: 'settings', component: SettingsView, meta: { section: 'settings' } },
 ]

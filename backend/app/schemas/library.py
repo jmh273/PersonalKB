@@ -18,6 +18,8 @@ class CategoryRead(BaseModel):
     id: int
     name: str
     item_count: int
+    # 分類資料夾內有 .pkb-graph.json;知識庫位置無效時一律 false(design D6)。
+    has_graph: bool
 
 
 class ItemRead(BaseModel):

@@ -55,8 +55,8 @@ async function mountView(opts: { item?: Partial<Item>; doc?: DocumentRead; url?:
   m.getItem.mockResolvedValue(item(opts.item))
   d.getDocument.mockResolvedValue(opts.doc ?? txt40())
   m.listCategories.mockResolvedValue([
-    { id: 1, name: '講義', item_count: 1 },
-    { id: 2, name: '專案', item_count: 0 },
+    { id: 1, name: '講義', item_count: 1, has_graph: false },
+    { id: 2, name: '專案', item_count: 0, has_graph: false },
   ])
   m.listItems.mockResolvedValue([])
   const router = createAppRouter(createMemoryHistory())

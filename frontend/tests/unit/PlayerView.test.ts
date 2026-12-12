@@ -70,8 +70,8 @@ async function mountView(opts: { transcript?: Transcript; item?: Partial<Item>; 
   m.getItem.mockResolvedValue(item(opts.item))
   m.getTranscript.mockResolvedValue(opts.transcript ?? { cues, lines: cues.map((c) => c.text) })
   m.listCategories.mockResolvedValue([
-    { id: 1, name: '會議', item_count: 1 },
-    { id: 2, name: '講座', item_count: 0 },
+    { id: 1, name: '會議', item_count: 1, has_graph: false },
+    { id: 2, name: '講座', item_count: 0, has_graph: false },
   ])
   m.listItems.mockResolvedValue([])
   const router = createAppRouter(createMemoryHistory())

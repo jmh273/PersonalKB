@@ -81,7 +81,7 @@ async function mountView(
     url?: string
     attach?: boolean
     usageError?: Error
-    categories?: { id: number; name: string; item_count: number }[]
+    categories?: { id: number; name: string; item_count: number; has_graph: boolean }[]
   } = {},
 ) {
   A.listCategories.mockResolvedValue(opts.categories ?? [])
@@ -433,7 +433,7 @@ describe('SettingsView 頁籤(settings-tabs)', () => {
   })
 
   it('切頁籤保留分類頁籤的未送出輸入(新增分類、改名草稿),panel 不被卸載', async () => {
-    const w = await mountView({ categories: [{ id: 1, name: '會議', item_count: 2 }] })
+    const w = await mountView({ categories: [{ id: 1, name: '會議', item_count: 2, has_graph: false }] })
     await w.get(sel('new-category')).setValue('草稿分類')
     await w.get(`${sel('category-1')} ${sel('rename-btn')}`).trigger('click')
     await w.get(sel('rename-input')).setValue('改名草稿')
@@ -469,7 +469,7 @@ describe('SettingsView 頁籤(settings-tabs)', () => {
 
   it('分類 panel:列出分類的改名按鈕;刪除被拒時錯誤顯示在 panel 內', async () => {
     A.deleteCategory.mockRejectedValue(new Error('分類資料夾裡還有其他檔案:筆記.docx'))
-    const w = await mountView({ categories: [{ id: 1, name: '會議', item_count: 2 }] })
+    const w = await mountView({ categories: [{ id: 1, name: '會議', item_count: 2, has_graph: false }] })
     const panel = w.get(sel('panel-categories'))
     expect(panel.find(`${sel('category-1')} ${sel('rename-btn')}`).exists()).toBe(true)
     await panel.get(`${sel('category-1')} ${sel('delete-btn')}`).trigger('click')

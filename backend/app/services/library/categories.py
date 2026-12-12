@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Category, Item
+from app.services.graph import store as graph_store
 from app.services.library import kb_files
 from app.services.library.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.library.kb_files import CategoryDirNotEmptyError, KbFileError
@@ -107,6 +108,8 @@ async def delete_category(db: AsyncSession, category_id: int) -> None:
         count = (await _item_counts(db)).get(category_id, 0)
         if count:
             raise ConflictError(f"分類「{category.name}」裡還有 {count} 筆資料,請先移到別的分類")
+        if await asyncio.to_thread(graph_store.graph_exists, category.name):
+            raise ConflictError(f"分類「{category.name}」有概念圖,請先刪除概念圖")
         try:
             await asyncio.to_thread(kb_files.remove_category_dir, category.name)
         except CategoryDirNotEmptyError as exc:

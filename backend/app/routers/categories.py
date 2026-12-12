@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.routers._errors import to_http
 from app.schemas.library import CategoryCreate, CategoryRead, CategoryUpdate
+from app.services.graph import store as graph_store
 from app.services.index import jobs
 from app.services.library import categories as service
 from app.services.library import items as items_service
@@ -20,9 +21,11 @@ _HANDLED = (LibraryError, KbFileError, KbLocationError)
 
 @router.get("/", response_model=list[CategoryRead])
 async def list_categories(db: AsyncSession = Depends(get_db)) -> list[CategoryRead]:
+    rows = await service.list_categories(db)
+    flags = await graph_store.categories_have_graph([c.name for c, _ in rows])
     return [
-        CategoryRead(id=c.id, name=c.name, item_count=count)
-        for c, count in await service.list_categories(db)
+        CategoryRead(id=c.id, name=c.name, item_count=count, has_graph=has_graph)
+        for (c, count), has_graph in zip(rows, flags, strict=True)
     ]
 
 
@@ -32,7 +35,8 @@ async def create_category(payload: CategoryCreate, db: AsyncSession = Depends(ge
         category = await service.create_category(db, payload.name)
     except _HANDLED as exc:
         raise to_http(exc) from exc
-    return CategoryRead(id=category.id, name=category.name, item_count=0)
+    (has_graph,) = await graph_store.categories_have_graph([category.name])
+    return CategoryRead(id=category.id, name=category.name, item_count=0, has_graph=has_graph)
 
 
 @router.get("/{category_id}", response_model=CategoryRead)
@@ -41,7 +45,8 @@ async def read_category(category_id: int, db: AsyncSession = Depends(get_db)) ->
         category, count = await service.get_category(db, category_id)
     except _HANDLED as exc:
         raise to_http(exc) from exc
-    return CategoryRead(id=category.id, name=category.name, item_count=count)
+    (has_graph,) = await graph_store.categories_have_graph([category.name])
+    return CategoryRead(id=category.id, name=category.name, item_count=count, has_graph=has_graph)
 
 
 @router.patch("/{category_id}", response_model=CategoryRead)
@@ -55,7 +60,8 @@ async def rename_category(
     except _HANDLED as exc:
         raise to_http(exc) from exc
     jobs.kick([item.id for item in renamed_items])  # 嵌入文字的前綴帶分類名,改名後該分類全部項目要補算
-    return CategoryRead(id=category.id, name=category.name, item_count=count)
+    (has_graph,) = await graph_store.categories_have_graph([category.name])
+    return CategoryRead(id=category.id, name=category.name, item_count=count, has_graph=has_graph)
 
 
 @router.delete("/{category_id}", status_code=204)

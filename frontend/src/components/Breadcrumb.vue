@@ -3,14 +3,14 @@ import { computed } from 'vue'
 import { useLibraryStore } from '../stores/library'
 
 // 子頁頂端的麵包屑「資料 › <子頁名>」。只讀目前選取的分類,讓「資料」回到使用者剛才看的清單。
-defineProps<{ current: string }>()
+// categoryId(選用)優先於 store 的目前分類:概念圖頁以它回到「該概念圖所屬分類」的清單。
+const props = defineProps<{ current: string; categoryId?: number }>()
 
 const store = useLibraryStore()
-const libraryTo = computed(() =>
-  store.currentCategoryId === null
-    ? { path: '/' }
-    : { path: '/', query: { category: String(store.currentCategoryId) } },
-)
+const libraryTo = computed(() => {
+  const id = props.categoryId ?? store.currentCategoryId
+  return id === null || id === undefined ? { path: '/' } : { path: '/', query: { category: String(id) } }
+})
 </script>
 
 <template>
