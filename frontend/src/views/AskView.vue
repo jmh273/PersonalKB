@@ -221,6 +221,9 @@ function onDeleted(id: number): void {
   background: #fff;
   border-top: 1px solid #d5dce1;
   padding-top: 0.5rem;
+  /* 延伸蓋住 .app-main 底部 padding(2rem),捲動時不透出後面的回答 */
+  padding-bottom: 2rem;
+  margin-bottom: -2rem;
 }
 textarea {
   width: 100%;
@@ -235,7 +238,7 @@ textarea {
 .actions {
   display: flex;
   gap: 0.5rem;
-  align-items: center;
+  align-items: flex-start;
   margin-top: 0.5rem;
 }
 .nowrap {

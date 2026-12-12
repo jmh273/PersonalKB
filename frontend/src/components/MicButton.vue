@@ -50,11 +50,15 @@ const status = computed(() => {
 .mic {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: 0.5rem;
 }
 .mic button {
   white-space: nowrap;
+}
+.note {
+  /* 與按鈕文字首行對齊(按鈕上下 padding 與邊框約 0.35rem) */
+  padding-top: 0.3rem;
 }
 .note {
   color: var(--muted);

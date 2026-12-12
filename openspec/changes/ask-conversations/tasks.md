@@ -159,3 +159,21 @@
 
 - 驗證通過後由主 session 決定 commit、推送與歸檔(歸檔時把 `qa-conversations`、`speech-input` 新增為主規格,並合併 kb-qa、llm-gateway、app-settings 的修改)。
 - 若主 session 採 design D14 方案 B(拆分),先把語音相關的規格與第 4、8 組、10.x 的語音項搬到新 change `speech-input`,再開始實作。
+
+### 版面補正(實作者,2026-12-12;對應複驗「新觀察」①②)
+
+- ① `MicButton.vue` 的 `.mic` 與 `AskView.vue` 的 `.actions` 改 `align-items: flex-start`,`.note` 加 `padding-top: 0.3rem` 對齊按鈕首行,原因文字換行時「送出」與「語音輸入」頂端對齊。
+- ② `.composer` 加 `padding-bottom: 2rem; margin-bottom: -2rem`:不透明白底延伸蓋住 `.app-main` 底部內距,sticky 區塊底部不再透出捲動內容。
+- 這兩條是純 CSS 數值,jsdom 量不到,沒有新增單元測試;交給驗證者用真瀏覽器(800px、1440px,含麥克風原因文字)量按鈕頂端 y 與輸入區底緣到視窗底。
+- 全套:前端 `test:unit:all` 35 檔 390 passed 退出碼 0;`type-check` 退出碼 0;`build` 退出碼 0。
+
+#### 版面補正驗證(驗證者,2026-12-12;非實作者)
+
+方法:前端 `npm run build`(退出碼 0)後照 `scripts\build.bat` 的做法把 `frontend\dist` 複製到 `backend\static`,以**原始碼模式**後端提供靜態檔(`PKB_NO_BROWSER=1`、`PKB_DATA_DIR` = Temp 下新建的隔離資料夾、`PKB_PORT=18761`);對話以 `reverify-ac\seed.py` 加 `nits-verify\seed_long.py`(12 輪長回答)直接寫入隔離 DB;隔離 `--user-data-dir` 的有頭 Chrome 經 CDP 操作(`nits-verify\measure.mjs`、`measure2.mjs`、`measure_h.mjs`、`measure_a_ctrl.mjs`、`noemu.mjs`),`/api/v1/ask/` 以 Fetch 攔截(不會打到外部)。對照組一律以 CDP 注入樣式還原修正前的值,不動原始碼。截圖在 `%TEMP%\pkb-ask-conv-shots\v3\`,記錄在 scratchpad `nits-verify\`。
+
+- ① 按鈕對齊(`getBoundingClientRect().top`,視窗高 900):800 寬「無辨識且無金鑰」(原因文字 2 行)與「權限被拒」:送出 219.08 / 語音輸入 219.08,相同;送出單行(line box 1)。1440 寬兩種狀態同為 219.08 / 219.08(原因文字 1 行,與按鈕同列)。對照組(注入 `.actions`、`.mic` 為 `align-items:center`、`.note` padding 0):800 寬無金鑰 送出 252.97 / 語音 219.08、權限被拒 231.71 / 219.08 → 量得到不對齊(與 v2 `w800_14`、`w800_16` 相符);1440 寬對照組也相同(原因文字單行,本來就不會錯開)。截圖 `w800_a1`、`w800_a2`、`w1440_a1`、`w1440_a2`、對照 `w800_e1`、`w800_e2`。
+- ② 輸入區底部:修正後在長對話捲到中段、捲到底,以及重現 v2 `w800_04` 的狀態(對話 1 + 查詢中那一輪置中)下,800 與 1440 寬的 `.composer` 底緣都在視窗底(底緣到視窗底 -0.39~+0.06px,視窗高 900 與 560 兩組);視窗底上方 5/15/25px × 三個 x 的 `elementFromPoint` 9 點全部命中 `FORM.composer`。對照組(注入 `.composer{padding-bottom:0;margin-bottom:0}`):捲到中段時輸入區本來就黏在視窗底(差距 0),**沒有空隙**;捲到底或接近底時差距 31.66~32.05px,9 點全部命中 `MAIN.app-main`(空白內距),該區**沒有任何文字節點的 line box**(TreeWalker 逐一量)。修正把這 32px 空白帶補成輸入區白底,對照紅(≈32px)、修正綠(≈0)成立。
+- ② 的成因更正:v2 截圖(`w800_04`、`w800_10`)與本次以 Emulation 覆寫視窗的截圖,底部那條都看得到字形碎片,但同一位置連**左欄**(x=34,DOM 上那裡什麼都沒有)也有碎片,修正後輸入區蓋住的狀態(`w800_c3`)左欄底部仍有;不覆寫視窗、直接用真實視窗截圖(`real_window_control_end.png`)時,修正前的 32px 帶是乾淨空白。判定:「透出回答文字」是 CDP 視窗覆寫加截圖的繪製殘影,不是使用者看得到的透出;實際缺陷只有捲到底時輸入區下方 32px 的空白帶,這次修正已消除。未量:使用者手動捲動動畫途中的合成層延遲。
+- ③ 800 寬沒有橫向捲軸:所有狀態 `scrollWidth == clientWidth`(無捲軸時 800/800,有直向捲軸時 785/785)。
+- 全套(退出碼讀自記錄檔 `nits-verify\*.exit`):前端(`cd /C/vue/PersonalKB/frontend`)`npm run test:unit:all` 35 檔 390 passed 退出碼 0;`npm run type-check` 退出碼 0;`npm run build` 退出碼 0。
+- 觀察(未修):`.note` 的 `padding-top: 0.3rem` 在 800 寬原因文字換到按鈕下一列時也會套用,只是多 0.3rem 間距,不影響對齊。差異檔只有兩支 `.vue` 的 CSS;`MicButton.vue` 新增的 `.note` 規則與既有 `.note` 分成兩段寫,可合併(措辭層級,非缺陷)。
