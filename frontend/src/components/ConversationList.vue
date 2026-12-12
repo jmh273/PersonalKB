@@ -101,22 +101,24 @@ defineExpose({ refresh })
 
 <template>
   <nav class="conv-list" aria-label="對話清單">
-    <button type="button" :disabled="disabled" data-testid="new-conversation" @click="emit('new')">
-      新對話
-    </button>
-    <input
-      v-model="query"
-      type="search"
-      placeholder="搜尋對話"
-      aria-label="搜尋對話"
-      data-testid="conversation-search"
-    />
-    <p v-if="loadError" class="error" data-testid="conversation-error">{{ loadError }}</p>
-    <p v-if="actionError" class="error" data-testid="conversation-action-error">{{ actionError }}</p>
-    <p v-if="items.length === 0 && query.trim() && !loadError" class="muted" data-testid="list-empty">
-      沒有符合的對話
-    </p>
-    <ul>
+    <div class="conv-head">
+      <button type="button" :disabled="disabled" data-testid="new-conversation" @click="emit('new')">
+        新對話
+      </button>
+      <input
+        v-model="query"
+        type="search"
+        placeholder="搜尋對話"
+        aria-label="搜尋對話"
+        data-testid="conversation-search"
+      />
+      <p v-if="loadError" class="error" data-testid="conversation-error">{{ loadError }}</p>
+      <p v-if="actionError" class="error" data-testid="conversation-action-error">{{ actionError }}</p>
+      <p v-if="items.length === 0 && query.trim() && !loadError" class="muted" data-testid="list-empty">
+        沒有符合的對話
+      </p>
+    </div>
+    <ul class="conv-items" data-testid="conversation-items">
       <li
         v-for="item in items"
         :key="item.id"
@@ -134,7 +136,7 @@ defineExpose({ refresh })
           />
           <p v-if="renameError" class="error" data-testid="rename-error">{{ renameError }}</p>
         </template>
-        <template v-else>
+        <div v-else class="row">
           <button
             type="button"
             class="pick"
@@ -149,24 +151,59 @@ defineExpose({ refresh })
           <span class="actions">
             <button
               type="button"
-              class="mini"
+              class="icon-btn"
               :disabled="disabled"
+              aria-label="改名"
+              title="改名"
               :data-testid="`conversation-rename-${item.id}`"
               @click="startRename(item)"
             >
-              改名
+              <svg
+                viewBox="0 0 24 24"
+                width="16"
+                height="16"
+                aria-hidden="true"
+                focusable="false"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3z" />
+                <path d="M13.5 6.5l3 3" />
+              </svg>
             </button>
             <button
               type="button"
-              class="mini"
+              class="icon-btn"
               :disabled="disabled"
+              aria-label="刪除"
+              title="刪除"
               :data-testid="`conversation-delete-${item.id}`"
               @click="deleting = item"
             >
-              刪除
+              <svg
+                viewBox="0 0 24 24"
+                width="16"
+                height="16"
+                aria-hidden="true"
+                focusable="false"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M4 7h16" />
+                <path d="M9 7V4h6v3" />
+                <path d="M6 7l1 13h10l1-13" />
+                <path d="M10 11v6" />
+                <path d="M14 11v6" />
+              </svg>
             </button>
           </span>
-        </template>
+        </div>
       </li>
     </ul>
     <ConfirmDialog
@@ -181,21 +218,30 @@ defineExpose({ refresh })
 
 <style scoped>
 .conv-list {
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-  max-height: 100vh;
+}
+.conv-head {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.conv-items {
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 input[type='search'],
 input[type='text'] {
   width: 100%;
   box-sizing: border-box;
-}
-ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
 }
 li {
   border-left: 3px solid transparent;
@@ -206,9 +252,14 @@ li.selected {
   border-left-color: var(--ink);
   font-weight: 700;
 }
+.row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.25rem;
+}
 .pick {
-  display: block;
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   text-align: left;
   border: none;
   background: none;
@@ -227,20 +278,37 @@ li.selected {
   color: var(--muted);
 }
 .actions {
+  flex: none;
   display: flex;
-  gap: 0.5rem;
-  margin-top: 0.2rem;
+  gap: 0.125rem;
 }
-.mini {
-  border: none;
-  background: none;
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
   padding: 0;
-  font-size: 0.8rem;
+  border: none;
+  border-radius: 2px;
+  background: none;
   color: var(--muted);
-  text-decoration: underline;
+}
+.icon-btn:hover:not(:disabled) {
+  color: var(--ink);
+}
+.icon-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 .muted {
   color: var(--muted);
   margin: 0;
+}
+@media (max-width: 640px) {
+  .conv-items {
+    flex: none;
+    max-height: 40vh;
+  }
 }
 </style>

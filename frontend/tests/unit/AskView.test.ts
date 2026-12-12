@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../src/services/api', () => ({ listCategories: vi.fn() }))
 vi.mock('../../src/services/ask', () => ({ ask: vi.fn() }))
@@ -539,5 +539,66 @@ describe('AskView 語音輸入(只填入輸入框、不自動送出)', () => {
     expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     const off = await mountWithSpeech({ isSecureContext: false })
     expect(off.wrapper.find('[data-testid="mic-privacy"]').exists()).toBe(false)
+  })
+})
+
+describe('AskView 版面結構與捲到最底(ask-layout-scroll)', () => {
+  const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+  let scrollIntoView: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView as unknown as Element['scrollIntoView']
+  })
+  afterEach(() => {
+    // jsdom 原本沒有 scrollIntoView:原值是 undefined 時以 delete 還原
+    if (original) Object.defineProperty(Element.prototype, 'scrollIntoView', original)
+    else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+  })
+
+  it('(i) turns 與 form.composer 是同一個 section.right 的直接子元素、turns 在前;turns 不含輸入區;清單可捲區不含「新對話」', async () => {
+    const wrapper = await mountView()
+    const turns = wrapper.get('[data-testid="turns"]').element
+    const composer = wrapper.get('form.composer').element
+    const right = wrapper.get('section.right').element
+    expect(turns.parentElement).toBe(right)
+    expect(composer.parentElement).toBe(right)
+    expect(turns.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(turns.contains(wrapper.get('[data-testid="question"]').element)).toBe(false)
+    expect(turns.contains(wrapper.get('[data-testid="submit"]').element)).toBe(false)
+    const items = wrapper.get('[data-testid="conversation-items"]').element
+    expect(items.contains(wrapper.get('[data-testid="new-conversation"]').element)).toBe(false)
+  })
+
+  it('(j) 成功送出後捲動的目標是 turns 的最後一個子元素,參數為 block: end', async () => {
+    m.ask.mockResolvedValue(result())
+    const wrapper = await mountView()
+    await submit(wrapper)
+    expect(scrollIntoView).toHaveBeenCalled()
+    const turns = wrapper.get('[data-testid="turns"]').element
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(turns.lastElementChild)
+    expect(scrollIntoView.mock.lastCall).toEqual([{ block: 'end' }])
+  })
+
+  it('(j) 選取舊對話後同樣捲到 turns 的最後一個子元素', async () => {
+    const r = result()
+    conv.listConversations.mockResolvedValue([
+      { id: 9, title: '舊對話', created_at: '2026-12-01T01:00:00+00:00', updated_at: '2026-12-01T01:00:00+00:00', turn_count: 1 },
+    ])
+    conv.getConversation.mockResolvedValue({
+      id: 9,
+      title: '舊對話',
+      created_at: '2026-12-01T01:00:00+00:00',
+      updated_at: '2026-12-01T01:00:00+00:00',
+      turns: [{ ...r.turn, id: 1, seq: 1, category_ids: null, category_names: null }],
+    })
+    const w = await mountView2()
+    scrollIntoView.mockClear()
+    await w.get('[data-testid="conversation-pick-9"]').trigger('click')
+    await flushPromises()
+    expect(scrollIntoView).toHaveBeenCalled()
+    const turns = w.get('[data-testid="turns"]').element
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(turns.lastElementChild)
+    expect(scrollIntoView.mock.lastCall).toEqual([{ block: 'end' }])
   })
 })

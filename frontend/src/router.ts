@@ -13,6 +13,8 @@ export type Section = 'library' | 'ask' | 'settings'
 declare module 'vue-router' {
   interface RouteMeta {
     section?: Section
+    // 'fill':頁面佔滿頂列以下的視窗高度、頁面本身不捲動(內部各區自行捲動)
+    layout?: 'fill'
   }
 }
 
@@ -22,7 +24,7 @@ export const routes: RouteRecordRaw[] = [
   { path: '/import/documents', name: 'import-documents', component: DocumentImportView, meta: { section: 'library' } },
   { path: '/items/:id/play', name: 'player', component: PlayerView, meta: { section: 'library' } },
   { path: '/items/:id/view', name: 'document', component: DocumentView, meta: { section: 'library' } },
-  { path: '/ask', name: 'ask', component: AskView, meta: { section: 'ask' } },
+  { path: '/ask', name: 'ask', component: AskView, meta: { section: 'ask', layout: 'fill' } },
   { path: '/settings', name: 'settings', component: SettingsView, meta: { section: 'settings' } },
 ]
 

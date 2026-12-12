@@ -116,3 +116,26 @@ describe('ConversationTurn 結果狀態', () => {
     expect(ex.get('[data-testid="cost"]').text()).toBe('US$0.0060')
   })
 })
+
+describe('ConversationTurn 本次費用的位置(ask-layout-scroll)', () => {
+  const cases: [string, Partial<Turn>][] = [
+    ['answered', {}],
+    ['not_found', { status: 'not_found', answer: null, sources: [] }],
+    ['blocked', { status: 'blocked', answer: null, reason: '內容被擋下', sources: [] }],
+  ]
+  for (const [name, over] of cases) {
+    it(`${name}:.cost 是該輪的最後一個元素子節點,內含 cost-toggle;展開後 cost 在其後`, async () => {
+      const w = mountTurn(turn(over))
+      const root = w.get('[data-testid="turn"]').element
+      const costBox = root.lastElementChild as HTMLElement
+      expect(costBox.classList.contains('cost')).toBe(true)
+      const toggle = w.get('[data-testid="cost-toggle"]').element
+      expect(costBox.contains(toggle)).toBe(true)
+      // blocked 預設就展開(現行行為);其餘預設收起,按一下展開
+      if (!w.find('[data-testid="cost"]').exists()) await w.get('[data-testid="cost-toggle"]').trigger('click')
+      const amount = w.get('[data-testid="cost"]').element
+      expect(costBox.contains(amount)).toBe(true)
+      expect(toggle.compareDocumentPosition(amount) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+  }
+})

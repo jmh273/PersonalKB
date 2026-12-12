@@ -147,3 +147,46 @@ describe('ConversationList 選取與停用', () => {
     expect(w.get('[data-testid="conversation-3"]').classes()).not.toContain('selected')
   })
 })
+
+// (g) 停用時兩顆圖示按鈕仍有 disabled:已由上面「點清單發出 select;disabled 時不發出且按鈕停用」涵蓋,不重寫。
+describe('ConversationList 圖示按鈕與版面結構(ask-layout-scroll)', () => {
+  it('改名、刪除是只有圖示的按鈕:無文字、aria-label 與 title、svg 對輔助技術隱藏、無外部圖', async () => {
+    const w = await mountList()
+    for (const [kind, label] of [
+      ['rename', '改名'],
+      ['delete', '刪除'],
+    ] as const) {
+      const btn = w.get(`[data-testid="conversation-${kind}-3"]`)
+      expect(btn.text()).toBe('')
+      expect(btn.attributes('aria-label')).toBe(label)
+      expect(btn.attributes('title')).toBe(label)
+      expect(btn.find('svg[aria-hidden="true"]').exists()).toBe(true)
+      for (const tag of ['img', 'i', 'use']) {
+        expect(btn.find(tag).exists(), `${kind} 不應含 ${tag}`).toBe(false)
+      }
+    }
+  })
+
+  it('標題、改名、刪除在同一個 .row 內,順序為 pick → 改名 → 刪除,按鈕不在 pick 之內', async () => {
+    const w = await mountList()
+    const row = w.get('[data-testid="conversation-3"] .row').element
+    const pick = w.get('[data-testid="conversation-pick-3"]').element
+    const rename = w.get('[data-testid="conversation-rename-3"]').element
+    const del = w.get('[data-testid="conversation-delete-3"]').element
+    for (const el of [pick, rename, del]) expect(row.contains(el)).toBe(true)
+    expect(pick.contains(rename)).toBe(false)
+    expect(pick.contains(del)).toBe(false)
+    expect(pick.compareDocumentPosition(rename) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(rename.compareDocumentPosition(del) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('可捲清單 ul 只含各列,不含「新對話」與搜尋框', async () => {
+    const w = await mountList()
+    const items = w.get('[data-testid="conversation-items"]')
+    expect(items.element.tagName).toBe('UL')
+    expect(items.element.contains(w.get('[data-testid="conversation-3"]').element)).toBe(true)
+    expect(items.element.contains(w.get('[data-testid="conversation-4"]').element)).toBe(true)
+    expect(items.element.contains(w.get('[data-testid="new-conversation"]').element)).toBe(false)
+    expect(items.element.contains(w.get('[data-testid="conversation-search"]').element)).toBe(false)
+  })
+})

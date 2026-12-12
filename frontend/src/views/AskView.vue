@@ -206,24 +206,38 @@ function onDeleted(id: number): void {
 </template>
 
 <style scoped>
+.ask {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .columns {
+  flex: 1 1 0;
+  min-height: 0;
   display: grid;
   grid-template-columns: 15rem minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 1.5rem;
-  align-items: start;
+  align-items: stretch;
 }
+.left,
 .right {
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.turns {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
 }
 .composer {
-  position: sticky;
-  bottom: 0;
+  flex: none;
   background: #fff;
   border-top: 1px solid #d5dce1;
   padding-top: 0.5rem;
-  /* 延伸蓋住 .app-main 底部 padding(2rem),捲動時不透出後面的回答 */
-  padding-bottom: 2rem;
-  margin-bottom: -2rem;
 }
 textarea {
   width: 100%;
@@ -252,8 +266,17 @@ textarea {
   margin: 0.5rem 0 0;
 }
 @media (max-width: 640px) {
+  .ask,
+  .left,
+  .right {
+    display: block;
+  }
   .columns {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+  }
+  .turns {
+    overflow-y: visible;
   }
 }
 </style>

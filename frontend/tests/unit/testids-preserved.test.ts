@@ -1,6 +1,6 @@
 // 守門:app-shell-layout 調整外殼時,既有 data-testid 不得被改名或移除。
 // 盲區:只證明字串仍在原始碼中,不證明元素有渲染、不證明行為(行為由各頁測試負責);
-// 它讀原始碼文字、不在 import graph 上,`vitest related` 不會選到它,動到這十個檔就要另外跑它。
+// 它讀原始碼文字、不在 import graph 上,`vitest related` 不會選到它,動到這十一個檔就要另外跑它。
 // 另有反向案例:匯入頁與資料頁的 CategoryList 的原始碼不得再含 new-category / addCategory,
 // 證明「臨時新增分類」功能是真的移除,而不是剛好沒被掃到。
 import { readFileSync } from 'node:fs'
@@ -23,7 +23,25 @@ const cases: Record<string, string[]> = {
     ...ids(['add-category', 'delete-btn', 'error', 'new-category', 'rename-btn', 'rename-commit', 'rename-input']),
     ':data-testid="`category-${category.id}`"',
   ],
-  'App.vue': ids(['app-version', 'nav-library', 'nav-ask', 'nav-settings']),
+  // ask-layout-scroll D6:外殼新增 app-shell
+  'App.vue': ids(['app-shell', 'app-version', 'nav-library', 'nav-ask', 'nav-settings']),
+  // ask-layout-scroll D6:對話清單的既有與新增(conversation-items)testid
+  'components/ConversationList.vue': [
+    ...ids([
+      'new-conversation',
+      'conversation-search',
+      'conversation-error',
+      'conversation-action-error',
+      'list-empty',
+      'rename-input',
+      'rename-error',
+      'conversation-items',
+    ]),
+    ':data-testid="`conversation-${item.id}`"',
+    ':data-testid="`conversation-pick-${item.id}`"',
+    ':data-testid="`conversation-rename-${item.id}`"',
+    ':data-testid="`conversation-delete-${item.id}`"',
+  ],
   'views/LibraryView.vue': ids([
     'error',
     'import-documents-link',

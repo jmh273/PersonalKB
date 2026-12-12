@@ -128,3 +128,40 @@ describe('頂列版號', () => {
     expect(fetchVersion).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('版面模式(ask-layout-scroll)', () => {
+  it('路由宣告表:只有 /ask 的 meta.layout 為 fill', () => {
+    const expected: Record<string, string | undefined> = {
+      '/': undefined,
+      '/import': undefined,
+      '/import/documents': undefined,
+      '/items/:id/play': undefined,
+      '/items/:id/view': undefined,
+      '/ask': 'fill',
+      '/settings': undefined,
+    }
+    for (const [path, layout] of Object.entries(expected)) {
+      const route = routes.find((r) => r.path === path)
+      expect(route, `找不到路由 ${path}`).toBeDefined()
+      expect(route?.meta?.layout, `路由 ${path} 的 layout`).toBe(layout)
+    }
+  })
+
+  it('/ask 的外殼有 app-shell--fill,其他頁沒有', async () => {
+    const ask = await mountAt('/ask')
+    expect(ask.get('[data-testid="app-shell"]').classes()).toContain('app-shell--fill')
+    for (const path of ['/', '/settings', '/items/3/play']) {
+      const w = await mountAt(path)
+      expect(w.get('[data-testid="app-shell"]').classes(), path).not.toContain('app-shell--fill')
+    }
+  })
+
+  it('header 與 main 是 app-shell 的直接子元素,header 在前', async () => {
+    const w = await mountAt('/')
+    const shell = w.get('[data-testid="app-shell"]').element
+    const kids = Array.from(shell.children)
+    expect(kids.map((k) => k.tagName)).toEqual(['HEADER', 'MAIN'])
+    expect(kids[0].classList.contains('app-header')).toBe(true)
+    expect(kids[1].classList.contains('app-main')).toBe(true)
+  })
+})

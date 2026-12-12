@@ -77,6 +77,8 @@ const scope = computed(() => scopeLabel(props.turn ? props.turn.category_names :
 .cost {
   margin-top: 0.5rem;
   display: flex;
+  justify-content: flex-end;
+  align-items: baseline;
   gap: 0.5rem;
 }
 </style>

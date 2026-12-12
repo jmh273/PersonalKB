@@ -27,38 +27,44 @@ function ariaCurrent(section: Section): 'true' | undefined {
 </script>
 
 <template>
-  <header class="app-header">
-    <div class="app-brand">
-      <RouterLink to="/" class="app-title">{{ title }}</RouterLink>
-      <span v-if="version" class="app-version" data-testid="app-version">{{ version }}</span>
-    </div>
-    <nav class="app-nav">
-      <RouterLink
-        to="/"
-        data-testid="nav-library"
-        :class="{ 'is-current': current === 'library' }"
-        :aria-current="ariaCurrent('library')"
-        >資料</RouterLink
-      >
-      <RouterLink
-        to="/ask"
-        data-testid="nav-ask"
-        :class="{ 'is-current': current === 'ask' }"
-        :aria-current="ariaCurrent('ask')"
-        >問答</RouterLink
-      >
-      <RouterLink
-        to="/settings"
-        data-testid="nav-settings"
-        :class="{ 'is-current': current === 'settings' }"
-        :aria-current="ariaCurrent('settings')"
-        >設定</RouterLink
-      >
-    </nav>
-  </header>
-  <main class="app-main">
-    <RouterView />
-  </main>
+  <div
+    class="app-shell"
+    data-testid="app-shell"
+    :class="{ 'app-shell--fill': route.meta.layout === 'fill' }"
+  >
+    <header class="app-header">
+      <div class="app-brand">
+        <RouterLink to="/" class="app-title">{{ title }}</RouterLink>
+        <span v-if="version" class="app-version" data-testid="app-version">{{ version }}</span>
+      </div>
+      <nav class="app-nav">
+        <RouterLink
+          to="/"
+          data-testid="nav-library"
+          :class="{ 'is-current': current === 'library' }"
+          :aria-current="ariaCurrent('library')"
+          >資料</RouterLink
+        >
+        <RouterLink
+          to="/ask"
+          data-testid="nav-ask"
+          :class="{ 'is-current': current === 'ask' }"
+          :aria-current="ariaCurrent('ask')"
+          >問答</RouterLink
+        >
+        <RouterLink
+          to="/settings"
+          data-testid="nav-settings"
+          :class="{ 'is-current': current === 'settings' }"
+          :aria-current="ariaCurrent('settings')"
+          >設定</RouterLink
+        >
+      </nav>
+    </header>
+    <main class="app-main">
+      <RouterView />
+    </main>
+  </div>
 </template>
 
 <style>
@@ -73,6 +79,9 @@ function ariaCurrent(section: Section): 'true' | undefined {
   --page-pad-x: 1.5rem;
   --content-max: 72rem;
 }
+html {
+  scroll-padding-top: 4rem;
+}
 body {
   margin: 0;
   font-family: var(--font);
@@ -80,6 +89,9 @@ body {
   background: var(--paper);
 }
 .app-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -125,6 +137,32 @@ body {
   box-sizing: content-box;
   max-width: var(--content-max);
   padding: 1.25rem var(--page-pad-x) 2rem;
+}
+.app-shell--fill {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 30rem;
+}
+.app-shell--fill > .app-header {
+  flex: none;
+}
+.app-shell--fill > .app-main {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+@media (max-width: 640px) {
+  .app-shell--fill {
+    display: block;
+    height: auto;
+    min-height: 0;
+  }
+  .app-shell--fill > .app-main {
+    display: block;
+  }
 }
 h1 {
   margin: 0 0 0.25rem;
