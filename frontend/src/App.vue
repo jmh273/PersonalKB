@@ -1,13 +1,25 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { fetchVersion } from './services/api'
 import type { Section } from './router'
+import { formatVersion } from './utils/version'
 
 const title = '個人知識庫'
 
 // 目前所屬的導覽區段來自路由的 meta 宣告,不靠網址字串推測
 const route = useRoute()
 const current = computed<Section | null>(() => route.meta.section ?? null)
+
+// 版號讀取中或取不到時不顯示、不報錯、不重試
+const version = ref<string | null>(null)
+onMounted(async () => {
+  try {
+    version.value = formatVersion((await fetchVersion()).version)
+  } catch {
+    version.value = null
+  }
+})
 
 function ariaCurrent(section: Section): 'true' | undefined {
   return current.value === section ? 'true' : undefined
@@ -16,7 +28,10 @@ function ariaCurrent(section: Section): 'true' | undefined {
 
 <template>
   <header class="app-header">
-    <RouterLink to="/" class="app-title">{{ title }}</RouterLink>
+    <div class="app-brand">
+      <RouterLink to="/" class="app-title">{{ title }}</RouterLink>
+      <span v-if="version" class="app-version" data-testid="app-version">{{ version }}</span>
+    </div>
     <nav class="app-nav">
       <RouterLink
         to="/"
@@ -68,11 +83,21 @@ body {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  column-gap: 3rem;
+  column-gap: 4.5rem;
   row-gap: 0.25rem;
   padding: 0 var(--page-pad-x);
   background: var(--bar);
   border-bottom: 1px solid var(--line);
+}
+.app-brand {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.app-version {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink);
 }
 .app-title {
   font-size: 18px;

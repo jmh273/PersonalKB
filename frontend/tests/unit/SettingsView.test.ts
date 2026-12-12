@@ -1,5 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, type Router } from 'vue-router'
 
 vi.mock('../../src/services/settings', () => ({
   getSettings: vi.fn(),
@@ -8,6 +10,13 @@ vi.mock('../../src/services/settings', () => ({
   deleteKey: vi.fn(),
   putKbDir: vi.fn(),
 }))
+vi.mock('../../src/services/api', () => ({
+  listCategories: vi.fn(),
+  listItems: vi.fn(),
+  createCategory: vi.fn(),
+  renameCategory: vi.fn(),
+  deleteCategory: vi.fn(),
+}))
 vi.mock('../../src/services/usage', () => ({ getUsage: vi.fn() }))
 vi.mock('../../src/services/indexing', () => ({
   getIndexStatus: vi.fn(),
@@ -15,6 +24,8 @@ vi.mock('../../src/services/indexing', () => ({
   rebuildIndex: vi.fn(),
 }))
 
+import * as api from '../../src/services/api'
+import { createAppRouter } from '../../src/router'
 import * as ix from '../../src/services/indexing'
 import * as st from '../../src/services/settings'
 import type { Settings } from '../../src/services/settings'
@@ -25,6 +36,10 @@ import SettingsView from '../../src/views/SettingsView.vue'
 const S = vi.mocked(st)
 const U = vi.mocked(us)
 const I = vi.mocked(ix)
+const A = vi.mocked(api)
+
+// 最近一次 mountView 建立的 router(既有測試只用回傳的 wrapper)
+let router: Router
 
 function settings(over: Partial<Settings> = {}): Settings {
   return {
@@ -58,13 +73,32 @@ function usage(over: Partial<Usage> = {}): Usage {
   return { by_purpose: [], by_model: [], total: group(), ...over }
 }
 
-async function mountView(opts: { settings?: Settings; usage?: Usage; status?: ix.IndexStatus } = {}) {
+async function mountView(
+  opts: {
+    settings?: Settings
+    usage?: Usage
+    status?: ix.IndexStatus
+    url?: string
+    attach?: boolean
+    usageError?: Error
+    categories?: { id: number; name: string; item_count: number }[]
+  } = {},
+) {
+  A.listCategories.mockResolvedValue(opts.categories ?? [])
+  A.listItems.mockResolvedValue([])
   S.getSettings.mockResolvedValue(opts.settings ?? settings())
-  U.getUsage.mockResolvedValue(opts.usage ?? usage({ total: group({ calls: 0 }) }))
+  if (opts.usageError) U.getUsage.mockRejectedValue(opts.usageError)
+  else U.getUsage.mockResolvedValue(opts.usage ?? usage({ total: group({ calls: 0 }) }))
   I.getIndexStatus.mockResolvedValue(
     opts.status ?? { global: { state: 'ok', reason: null }, job: { running: false, done: 0, total: 0 }, items: [] },
   )
-  const wrapper = mount(SettingsView)
+  router = createAppRouter(createMemoryHistory())
+  await router.push(opts.url ?? '/settings')
+  await router.isReady()
+  const wrapper = mount(SettingsView, {
+    global: { plugins: [createPinia(), router] },
+    attachTo: opts.attach ? document.body : undefined,
+  })
   await flushPromises()
   return wrapper
 }
@@ -254,5 +288,178 @@ describe('SettingsView 頁首(app-shell)', () => {
     const title = wrapper.get('[data-testid="page-title"]')
     expect(title.element.tagName).toBe('H1')
     expect(title.text()).toBe('設定')
+  })
+})
+
+const TAB_IDS = ['categories', 'ai', 'usage', 'kb'] as const
+const TAB_LABELS = ['分類', 'AI 服務', '用量', '知識庫']
+const sel = (id: string) => `[data-testid="${id}"]`
+
+describe('SettingsView 頁籤(settings-tabs)', () => {
+  it('頁籤標記:tablist、四個 tab 的文字與 aria 對應', async () => {
+    const w = await mountView()
+    expect(w.get(sel('settings-tabs')).attributes('role')).toBe('tablist')
+    TAB_IDS.forEach((id, i) => {
+      const tab = w.get(sel(`tab-${id}`))
+      expect(tab.attributes('role')).toBe('tab')
+      expect(tab.text()).toBe(TAB_LABELS[i])
+      expect(tab.attributes('aria-controls')).toBe(`panel-${id}`)
+      const panel = w.get(sel(`panel-${id}`))
+      expect(panel.attributes('role')).toBe('tabpanel')
+      expect(panel.attributes('aria-labelledby')).toBe(tab.attributes('id'))
+    })
+    const tabs = w.findAll('[role="tab"]')
+    expect(tabs.map((t) => t.text())).toEqual(TAB_LABELS)
+  })
+
+  it.each([
+    ['/settings', 'categories'],
+    ['/settings?tab=foo', 'categories'],
+    ['/settings?tab=ai', 'ai'],
+    ['/settings?tab=usage', 'usage'],
+    ['/settings?tab=kb', 'kb'],
+  ])('%s → 選取 %s,只有該 panel 可見', async (url, expected) => {
+    const w = await mountView({ url })
+    for (const id of TAB_IDS) {
+      expect(w.get(sel(`tab-${id}`)).attributes('aria-selected'), `tab-${id}`).toBe(id === expected ? 'true' : 'false')
+      expect(w.get(sel(`panel-${id}`)).isVisible(), `panel-${id}`).toBe(id === expected)
+    }
+  })
+
+  it('內容歸類:金鑰在 AI 服務、重算在知識庫、新增分類在分類', async () => {
+    const ai = await mountView({ url: '/settings?tab=ai' })
+    expect(ai.get(sel('key-input')).isVisible()).toBe(true)
+    expect(ai.get(sel('rebuild')).isVisible()).toBe(false)
+    const kb = await mountView({ url: '/settings?tab=kb' })
+    expect(kb.get(sel('rebuild')).isVisible()).toBe(true)
+    expect(kb.get(sel('key-input')).isVisible()).toBe(false)
+    const cat = await mountView({ url: '/settings?tab=categories' })
+    expect(cat.get(sel('new-category')).isVisible()).toBe(true)
+    expect(cat.get(sel('key-input')).isVisible()).toBe(false)
+  })
+
+  it('點頁籤改網址;上一頁切回;點目前頁籤不 push', async () => {
+    const w = await mountView()
+    const push = vi.spyOn(router, 'push')
+    await w.get(sel('tab-categories')).trigger('click')
+    expect(push).not.toHaveBeenCalled()
+    await w.get(sel('tab-kb')).trigger('click')
+    await flushPromises()
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(router.currentRoute.value.query.tab).toBe('kb')
+    expect(w.get(sel('tab-kb')).attributes('aria-selected')).toBe('true')
+    router.back()
+    await flushPromises()
+    expect(w.get(sel('tab-categories')).attributes('aria-selected')).toBe('true')
+    expect(w.get(sel('tab-kb')).attributes('aria-selected')).toBe('false')
+  })
+
+  it('切頁籤是 push:上一頁回到前一個 settings 網址,且頁籤對應(replace 會退出頁面)', async () => {
+    const w = await mountView({ url: '/settings?tab=ai' })
+    await w.get(sel('tab-usage')).trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/settings?tab=usage')
+    router.back()
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/settings?tab=ai')
+    expect(w.get(sel('tab-ai')).attributes('aria-selected')).toBe('true')
+    expect(w.get(sel('panel-ai')).isVisible()).toBe(true)
+    expect(w.get(sel('tab-usage')).attributes('aria-selected')).toBe('false')
+  })
+
+  it('鍵盤:方向鍵、Home、End 切換並移動焦點;tabindex 只有選取中為 0', async () => {
+    const w = await mountView({ attach: true })
+    try {
+      const tabIndexes = () => TAB_IDS.map((id) => w.get(sel(`tab-${id}`)).attributes('tabindex'))
+      expect(tabIndexes()).toEqual(['0', '-1', '-1', '-1'])
+
+      await w.get(sel('tab-categories')).trigger('keydown', { key: 'ArrowRight' })
+      await flushPromises()
+      expect(router.currentRoute.value.query.tab).toBe('ai')
+      expect(document.activeElement).toBe(w.get(sel('tab-ai')).element)
+      expect(tabIndexes()).toEqual(['-1', '0', '-1', '-1'])
+
+      await w.get(sel('tab-ai')).trigger('keydown', { key: 'ArrowLeft' })
+      await flushPromises()
+      expect(router.currentRoute.value.query.tab).toBe('categories')
+
+      await w.get(sel('tab-categories')).trigger('keydown', { key: 'ArrowLeft' })
+      await flushPromises()
+      expect(router.currentRoute.value.query.tab).toBe('kb')
+      expect(document.activeElement).toBe(w.get(sel('tab-kb')).element)
+
+      await w.get(sel('tab-kb')).trigger('keydown', { key: 'ArrowRight' })
+      await flushPromises()
+      expect(router.currentRoute.value.query.tab).toBe('categories')
+
+      await w.get(sel('tab-categories')).trigger('keydown', { key: 'End' })
+      await flushPromises()
+      expect(router.currentRoute.value.query.tab).toBe('kb')
+      await w.get(sel('tab-kb')).trigger('keydown', { key: 'Home' })
+      await flushPromises()
+      expect(router.currentRoute.value.query.tab).toBe('categories')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('切頁籤保留未儲存輸入,不重讀、不儲存', async () => {
+    const w = await mountView({ url: '/settings?tab=ai' })
+    await w.get(sel('text-model')).setValue('gemini-x')
+    await w.get(sel('tab-usage')).trigger('click')
+    await flushPromises()
+    await w.get(sel('tab-ai')).trigger('click')
+    await flushPromises()
+    expect((w.get(sel('text-model')).element as HTMLInputElement).value).toBe('gemini-x')
+    expect(S.getSettings).toHaveBeenCalledTimes(1)
+    expect(S.patchSettings).not.toHaveBeenCalled()
+  })
+
+  it('切頁籤保留分類頁籤的未送出輸入(新增分類、改名草稿),panel 不被卸載', async () => {
+    const w = await mountView({ categories: [{ id: 1, name: '會議', item_count: 2 }] })
+    await w.get(sel('new-category')).setValue('草稿分類')
+    await w.get(`${sel('category-1')} ${sel('rename-btn')}`).trigger('click')
+    await w.get(sel('rename-input')).setValue('改名草稿')
+    await w.get(sel('tab-kb')).trigger('click')
+    await flushPromises()
+    await w.get(sel('tab-categories')).trigger('click')
+    await flushPromises()
+    expect((w.get(sel('new-category')).element as HTMLInputElement).value).toBe('草稿分類')
+    expect((w.get(sel('rename-input')).element as HTMLInputElement).value).toBe('改名草稿')
+    expect(A.createCategory).not.toHaveBeenCalled()
+    expect(A.renameCategory).not.toHaveBeenCalled()
+  })
+
+  it('用量空狀態:calls 為 0 顯示說明句、沒有用量表;有用量時沒有說明句', async () => {
+    const empty = await mountView({ url: '/settings?tab=usage' })
+    expect(empty.get(sel('usage-empty')).text()).toBe(
+      '尚無用量紀錄。使用問答或建立索引後,這裡會列出呼叫次數與費用。',
+    )
+    expect(empty.find(sel('usage')).exists()).toBe(false)
+    const used = await mountView({ url: '/settings?tab=usage', usage: usage() })
+    expect(used.find(sel('usage-empty')).exists()).toBe(false)
+    expect(used.find(sel('usage')).exists()).toBe(true)
+  })
+
+  it('頁面層錯誤在頁籤列之前,不論哪個頁籤都看得到', async () => {
+    const w = await mountView({ usageError: new Error('HTTP 500') })
+    const err = w.element.querySelector(':scope > [data-testid="error"]') as HTMLElement
+    expect(err.textContent?.trim()).toBe('HTTP 500')
+    expect(w.get(sel('error')).isVisible()).toBe(true)
+    const tabs = w.get(sel('settings-tabs')).element
+    expect(err.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('分類 panel:列出分類的改名按鈕;刪除被拒時錯誤顯示在 panel 內', async () => {
+    A.deleteCategory.mockRejectedValue(new Error('分類資料夾裡還有其他檔案:筆記.docx'))
+    const w = await mountView({ categories: [{ id: 1, name: '會議', item_count: 2 }] })
+    const panel = w.get(sel('panel-categories'))
+    expect(panel.find(`${sel('category-1')} ${sel('rename-btn')}`).exists()).toBe(true)
+    await panel.get(`${sel('category-1')} ${sel('delete-btn')}`).trigger('click')
+    await w.get(sel('confirm-ok')).trigger('click')
+    await flushPromises()
+    expect(w.get(`${sel('panel-categories')} ${sel('error')}`).text()).toBe(
+      '分類資料夾裡還有其他檔案:筆記.docx',
+    )
   })
 })

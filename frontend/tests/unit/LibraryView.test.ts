@@ -329,3 +329,19 @@ describe('LibraryView 清單標題列(app-shell)', () => {
     expect(wrapper.get('[data-testid="import-documents-link"]').element.parentElement).toBe(parent)
   })
 })
+
+describe('LibraryView 左欄只選取(settings-tabs)', () => {
+  it('整個畫面沒有改名、刪除、新增分類的控制項', async () => {
+    const { wrapper } = await mountView([item({ id: 1 })])
+    for (const id of ['rename-btn', 'delete-btn', 'new-category', 'add-category']) {
+      expect(wrapper.find(`[data-testid="${id}"]`).exists(), id).toBe(false)
+    }
+  })
+
+  it('「管理分類」連到 /settings?tab=categories', async () => {
+    const { wrapper } = await mountView([item({ id: 1 })])
+    const link = wrapper.get('[data-testid="manage-categories-link"]')
+    expect(link.attributes('href')).toBe('/settings?tab=categories')
+    expect(link.text()).toBe('管理分類')
+  })
+})

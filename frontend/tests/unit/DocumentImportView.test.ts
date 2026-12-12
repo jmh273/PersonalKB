@@ -32,11 +32,15 @@ function scanOf(files: DocSourceFile[], preselect: string | null = null): DocSca
   return { source_dir: 'D:\\文件', preselect, files }
 }
 
-async function mountView(scan?: DocScanResult, url = '/import/documents') {
-  m.listCategories.mockResolvedValue([
+async function mountView(
+  scan?: DocScanResult,
+  url = '/import/documents',
+  categories = [
     { id: 1, name: '講義', item_count: 0 },
     { id: 2, name: '專案', item_count: 0 },
-  ])
+  ],
+) {
+  m.listCategories.mockResolvedValue(categories)
   m.listItems.mockResolvedValue([])
   if (scan) d.scanDocuments.mockResolvedValue(scan)
   const router = createAppRouter(createMemoryHistory())
@@ -229,5 +233,34 @@ describe('DocumentImportView 頁首(app-shell)', () => {
     const wrapper = mount(DocumentImportView, { global: { plugins: [pinia, router] } })
     await flushPromises()
     expect(wrapper.get('[data-testid="breadcrumb-library"]').attributes('href')).toBe('/?category=5')
+  })
+})
+
+describe('DocumentImportView 只選既有分類(settings-tabs)', () => {
+  it('沒有 new-category;提示「要新增分類請到設定」連到 /settings?tab=categories', async () => {
+    const w = await mountView(scanOf([file('a.pdf')], 'a.pdf'))
+    await read(w)
+    expect(w.find('[data-testid="new-category"]').exists()).toBe(false)
+    expect(w.get('[data-testid="category-note"]').text()).toBe('要新增分類請到設定')
+    expect(w.get('[data-testid="category-settings-link"]').attributes('href')).toBe(
+      '/settings?tab=categories',
+    )
+  })
+
+  it('沒有任何分類 → 匯入鈕停用,按了也不匯入、不建立分類,提示仍在', async () => {
+    const w = await mountView(scanOf([file('a.pdf')], 'a.pdf'), '/import/documents', [])
+    await read(w)
+    expect(w.get('[data-testid="import-btn"]').attributes('disabled')).toBeDefined()
+    await w.get('[data-testid="import-btn"]').trigger('click')
+    await flushPromises()
+    expect(d.importDocuments).not.toHaveBeenCalled()
+    expect(m.createCategory).not.toHaveBeenCalled()
+    expect(w.find('[data-testid="category-note"]').exists()).toBe(true)
+  })
+
+  it('對照組:有分類且已勾選 → 匯入鈕沒有停用', async () => {
+    const w = await mountView(scanOf([file('a.pdf')], 'a.pdf'))
+    await read(w)
+    expect(w.get('[data-testid="import-btn"]').attributes('disabled')).toBeUndefined()
   })
 })

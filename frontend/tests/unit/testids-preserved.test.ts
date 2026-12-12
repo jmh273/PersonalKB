@@ -1,6 +1,8 @@
 // 守門:app-shell-layout 調整外殼時,既有 data-testid 不得被改名或移除。
 // 盲區:只證明字串仍在原始碼中,不證明元素有渲染、不證明行為(行為由各頁測試負責);
-// 它讀原始碼文字、不在 import graph 上,`vitest related` 不會選到它,動到這八個檔就要另外跑它。
+// 它讀原始碼文字、不在 import graph 上,`vitest related` 不會選到它,動到這十個檔就要另外跑它。
+// 另有反向案例:匯入頁與資料頁的 CategoryList 的原始碼不得再含 new-category / addCategory,
+// 證明「臨時新增分類」功能是真的移除,而不是剛好沒被掃到。
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,17 +18,29 @@ function ids(names: string[]): string[] {
 }
 
 const cases: Record<string, string[]> = {
-  'App.vue': ids(['nav-library', 'nav-ask', 'nav-settings']),
-  'views/LibraryView.vue': ids(['error', 'import-documents-link', 'import-link', 'index-error']),
+  'components/CategoryList.vue': [...ids(['category-all']), ':data-testid="`category-${category.id}`"'],
+  'components/CategoryManager.vue': [
+    ...ids(['add-category', 'delete-btn', 'error', 'new-category', 'rename-btn', 'rename-commit', 'rename-input']),
+    ':data-testid="`category-${category.id}`"',
+  ],
+  'App.vue': ids(['app-version', 'nav-library', 'nav-ask', 'nav-settings']),
+  'views/LibraryView.vue': ids([
+    'error',
+    'import-documents-link',
+    'import-link',
+    'index-error',
+    'manage-categories-link',
+  ]),
   'views/ImportView.vue': [
     ...ids([
+      'category-note',
       'category-select',
+      'category-settings-link',
       'error',
       'group-check',
       'group-update',
       'hint',
       'import-btn',
-      'new-category',
       'path-input',
       'read-btn',
       'result-error',
@@ -39,13 +53,14 @@ const cases: Record<string, string[]> = {
   ],
   'views/DocumentImportView.vue': [
     ...ids([
+      'category-note',
       'category-select',
+      'category-settings-link',
       'error',
       'file-check',
       'file-update',
       'hint',
       'import-btn',
-      'new-category',
       'path-input',
       'read-btn',
       'result-error',
@@ -86,15 +101,22 @@ const cases: Record<string, string[]> = {
       'key-save',
       'key-state',
       'models-save',
+      'panel-ai',
+      'panel-categories',
+      'panel-kb',
+      'panel-usage',
       'price-add',
       'price-stale',
       'prices-save',
       'rebuild',
+      'settings-tabs',
       'text-model',
       'usage',
       'usage-cost',
+      'usage-empty',
       'usage-total',
     ]),
+    ':data-testid="`tab-${t.id}`"',
     ':data-testid="`price-remove-${i}`"',
     ':data-testid="`price-row-${i}`"',
     ':data-testid="`usage-${section}-${group.key}`"',
@@ -130,6 +152,16 @@ describe('既有 data-testid 仍在原始碼中', () => {
       const src = read(file)
       const missing = expected.filter((s) => !src.includes(s))
       expect(missing).toEqual([])
+    })
+  }
+})
+
+describe('已移除的功能不得回來', () => {
+  for (const file of ['views/ImportView.vue', 'views/DocumentImportView.vue', 'components/CategoryList.vue']) {
+    it(`${file} 沒有 new-category 與 addCategory`, () => {
+      const src = read(file)
+      expect(src).not.toContain('data-testid="new-category"')
+      expect(src).not.toContain('addCategory')
     })
   }
 })

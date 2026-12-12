@@ -1,11 +1,22 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory } from 'vue-router'
+
+vi.mock('../../src/services/api', () => ({ fetchVersion: vi.fn() }))
+
+import * as api from '../../src/services/api'
 import App from '../../src/App.vue'
 import { createAppRouter, routes } from '../../src/router'
 
-async function mountAt(path: string) {
+const fetchVersion = vi.mocked(api.fetchVersion)
+
+async function mountAt(
+  path: string,
+  versionResult: () => Promise<{ version: string }> = async () => ({ version: '0.2.1' }),
+) {
+  fetchVersion.mockReset()
+  fetchVersion.mockImplementation(versionResult)
   const router = createAppRouter(createMemoryHistory())
   await router.push(path)
   const wrapper = mount(App, {
@@ -78,5 +89,42 @@ describe('導覽標示目前區段', () => {
   it('/settings 時只有「設定」是目前區段', async () => {
     const wrapper = await mountAt('/settings')
     expectOnlyCurrent(wrapper, 'nav-settings')
+  })
+})
+
+describe('頂列版號', () => {
+  it('回 0.2.1 → 顯示 v0.2.1,且不在連結內', async () => {
+    const wrapper = await mountAt('/')
+    const el = wrapper.get('[data-testid="app-version"]')
+    expect(el.text()).toBe('v0.2.1')
+    expect(el.element.closest('a')).toBeNull()
+  })
+
+  it('回 0.0.0-dev → 顯示 v0.0.0-dev', async () => {
+    const wrapper = await mountAt('/', async () => ({ version: '0.0.0-dev' }))
+    expect(wrapper.get('[data-testid="app-version"]').text()).toBe('v0.0.0-dev')
+  })
+
+  it('讀取失敗 → 不顯示版號、導覽仍在、沒有錯誤字樣', async () => {
+    const wrapper = await mountAt('/', () => Promise.reject(new Error('HTTP 500')))
+    expect(wrapper.find('[data-testid="app-version"]').exists()).toBe(false)
+    for (const id of NAV) expect(wrapper.find(`[data-testid="${id}"]`).exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('HTTP 500')
+  })
+
+  it('讀取中(永不回應)→ 不顯示版號、導覽仍在', async () => {
+    const wrapper = await mountAt('/', () => new Promise<{ version: string }>(() => {}))
+    expect(wrapper.find('[data-testid="app-version"]').exists()).toBe(false)
+    for (const id of NAV) expect(wrapper.find(`[data-testid="${id}"]`).exists()).toBe(true)
+  })
+
+  it('回空字串 → 不顯示版號', async () => {
+    const wrapper = await mountAt('/', async () => ({ version: '' }))
+    expect(wrapper.find('[data-testid="app-version"]').exists()).toBe(false)
+  })
+
+  it('只讀取一次', async () => {
+    await mountAt('/')
+    expect(fetchVersion).toHaveBeenCalledTimes(1)
   })
 })

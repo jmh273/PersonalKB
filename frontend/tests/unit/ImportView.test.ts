@@ -28,11 +28,14 @@ function scanOf(groups: SourceGroup[], preselect: string | null = null): ScanRes
   return { source_dir: 'D:\\錄音\\會議', preselect, groups }
 }
 
-async function mountView(scan?: ScanResult) {
-  m.listCategories.mockResolvedValue([
+async function mountView(
+  scan?: ScanResult,
+  categories = [
     { id: 1, name: '會議', item_count: 0 },
     { id: 2, name: '講座', item_count: 0 },
-  ])
+  ],
+) {
+  m.listCategories.mockResolvedValue(categories)
   m.listItems.mockResolvedValue([])
   if (scan) m.scanSource.mockResolvedValue(scan)
   const router = createAppRouter(createMemoryHistory())
@@ -176,18 +179,6 @@ describe('ImportView 匯入', () => {
     expect(w.find('[data-testid="result-甲"] [data-testid="result-title"]').exists()).toBe(false)
   })
 
-  it('輸入新分類 → 先建立再以新分類匯入', async () => {
-    const w = await mountView(scanOf([group('甲')], '甲'))
-    await read(w)
-    m.createCategory.mockResolvedValue({ id: 5, name: '新', item_count: 0 })
-    m.importGroups.mockResolvedValue([{ prefix: '甲', item_id: 1, title: '甲', error: null }])
-    await w.get('[data-testid="new-category"]').setValue('新')
-    await w.get('[data-testid="import-btn"]').trigger('click')
-    await flushPromises()
-    expect(m.createCategory).toHaveBeenCalledWith('新')
-    expect(m.importGroups).toHaveBeenCalledWith('D:\\錄音\\會議', ['甲'], 5)
-  })
-
   it('沒有勾選任何組 → 匯入鈕停用', async () => {
     const w = await mountView(scanOf([group('甲')]))
     await read(w)
@@ -258,5 +249,34 @@ describe('ImportView 頁首(app-shell)', () => {
     const wrapper = mount(ImportView, { global: { plugins: [pinia, router] } })
     await flushPromises()
     expect(wrapper.get('[data-testid="breadcrumb-library"]').attributes('href')).toBe('/?category=5')
+  })
+})
+
+describe('ImportView 只選既有分類(settings-tabs)', () => {
+  it('沒有 new-category;提示「要新增分類請到設定」連到 /settings?tab=categories', async () => {
+    const w = await mountView(scanOf([group('甲')], '甲'))
+    await read(w)
+    expect(w.find('[data-testid="new-category"]').exists()).toBe(false)
+    expect(w.get('[data-testid="category-note"]').text()).toBe('要新增分類請到設定')
+    expect(w.get('[data-testid="category-settings-link"]').attributes('href')).toBe(
+      '/settings?tab=categories',
+    )
+  })
+
+  it('沒有任何分類 → 匯入鈕停用,按了也不匯入、不建立分類,提示仍在', async () => {
+    const w = await mountView(scanOf([group('甲')], '甲'), [])
+    await read(w)
+    expect(w.get('[data-testid="import-btn"]').attributes('disabled')).toBeDefined()
+    await w.get('[data-testid="import-btn"]').trigger('click')
+    await flushPromises()
+    expect(m.importGroups).not.toHaveBeenCalled()
+    expect(m.createCategory).not.toHaveBeenCalled()
+    expect(w.find('[data-testid="category-note"]').exists()).toBe(true)
+  })
+
+  it('對照組:有分類且已勾選 → 匯入鈕沒有停用', async () => {
+    const w = await mountView(scanOf([group('甲')], '甲'))
+    await read(w)
+    expect(w.get('[data-testid="import-btn"]').attributes('disabled')).toBeUndefined()
   })
 })

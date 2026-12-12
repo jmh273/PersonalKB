@@ -1,6 +1,13 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory } from 'vue-router'
+
+// App 掛載時會讀版號;避免打真的 fetch(其餘匯出維持原樣,頁面元件 import 它們)
+vi.mock('../../src/services/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/services/api')>()),
+  fetchVersion: vi.fn().mockResolvedValue({ version: '0.2.1' }),
+}))
+
 import App from '../../src/App.vue'
 import { createAppRouter } from '../../src/router'
 import DocumentImportView from '../../src/views/DocumentImportView.vue'

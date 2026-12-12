@@ -77,7 +77,13 @@ function select(id: number | null): void {
 <template>
   <div class="library">
     <aside>
-      <CategoryList :selected-id="store.currentCategoryId" :show-error="false" @select="select" />
+      <CategoryList :selected-id="store.currentCategoryId" @select="select" />
+      <RouterLink
+        :to="{ path: '/settings', query: { tab: 'categories' } }"
+        class="manage-link"
+        data-testid="manage-categories-link"
+        >管理分類</RouterLink
+      >
     </aside>
     <section>
       <div class="list-head">
@@ -120,6 +126,13 @@ function select(id: number | null): void {
 }
 .count {
   color: var(--muted);
+}
+.manage-link {
+  display: inline-block;
+  margin-top: 0.5rem;
+  color: var(--muted);
+  font-size: 14px;
+  text-decoration: underline;
 }
 .import-first {
   margin-left: 0.75rem;

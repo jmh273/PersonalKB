@@ -16,7 +16,6 @@ const path = ref(getLastSourcePath())
 const scan = ref<ScanResult | null>(null)
 const selected = ref<Set<string>>(new Set())
 const categoryId = ref<number | ''>('')
-const newCategory = ref('')
 const results = ref<ImportResult[]>([])
 const localError = ref('')
 const hint = ref('')
@@ -75,15 +74,7 @@ async function doImport(): Promise<void> {
   hint.value = ''
   const current = scan.value
   if (!current || selected.value.size === 0) return
-  let targetId: number | null = categoryId.value === '' ? null : categoryId.value
-  const name = newCategory.value.trim()
-  if (name) {
-    const created = await store.addCategory(name)
-    if (!created) return
-    targetId = created.id
-    categoryId.value = created.id
-    newCategory.value = ''
-  }
+  const targetId: number | null = categoryId.value === '' ? null : categoryId.value
   if (targetId === null) {
     hint.value = '請選擇分類'
     return
@@ -154,17 +145,23 @@ async function confirmUpdate(): Promise<void> {
           {{ category.name }}
         </option>
       </select>
-      <input v-model="newCategory" data-testid="new-category" placeholder="新分類" />
       <button
         type="button"
         class="primary"
         data-testid="import-btn"
-        :disabled="busy || selected.size === 0"
+        :disabled="busy || selected.size === 0 || store.categories.length === 0"
         @click="doImport"
       >
         匯入
       </button>
     </div>
+    <p v-if="scan" class="category-note" data-testid="category-note">
+      要新增分類請到<RouterLink
+        :to="{ path: '/settings', query: { tab: 'categories' } }"
+        data-testid="category-settings-link"
+        >設定</RouterLink
+      >
+    </p>
     <p v-if="hint" class="error" data-testid="hint">{{ hint }}</p>
 
     <ul v-if="results.length" class="results">
@@ -222,5 +219,14 @@ async function confirmUpdate(): Promise<void> {
   flex-wrap: wrap;
   gap: 0.5rem;
   align-items: center;
+}
+.category-note {
+  margin: 0.25rem 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.category-note a {
+  color: var(--ink);
+  text-decoration: underline;
 }
 </style>

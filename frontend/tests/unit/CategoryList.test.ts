@@ -36,13 +36,13 @@ beforeEach(() => {
 })
 
 describe('CategoryList', () => {
-  it('「全部」沒有改名與刪除;每個分類各有一組', async () => {
+  it('整個元件沒有維護動作:改名、刪除、新增、表單都不存在', async () => {
     const w = await mountList()
-    const all = w.get('[data-testid="category-all"]').element.parentElement!
-    expect(all.querySelector('[data-testid="rename-btn"]')).toBeNull()
-    expect(all.querySelector('[data-testid="delete-btn"]')).toBeNull()
-    expect(w.findAll('[data-testid="delete-btn"]')).toHaveLength(2)
-    expect(w.findAll('[data-testid="rename-btn"]')).toHaveLength(2)
+    expect(w.find('[data-testid="rename-btn"]').exists()).toBe(false)
+    expect(w.find('[data-testid="delete-btn"]').exists()).toBe(false)
+    expect(w.find('[data-testid="new-category"]').exists()).toBe(false)
+    expect(w.find('[data-testid="add-category"]').exists()).toBe(false)
+    expect(w.find('form').exists()).toBe(false)
   })
 
   it('項目數為 0 時不顯示數字', async () => {
@@ -51,51 +51,11 @@ describe('CategoryList', () => {
     expect(w.get('[data-testid="category-2"]').find('.count').exists()).toBe(false)
   })
 
-  it('刪除後按取消 → 刪除 service 沒被呼叫', async () => {
+  it('點分類 emit select 該 id、點全部 emit null', async () => {
     const w = await mountList()
-    await w.get('[data-testid="category-1"] [data-testid="delete-btn"]').trigger('click')
-    await w.get('[data-testid="confirm-cancel"]').trigger('click')
-    await flushPromises()
-    expect(m.deleteCategory).not.toHaveBeenCalled()
-    expect(w.find('[data-testid="confirm-ok"]').exists()).toBe(false)
-  })
-
-  it('刪除後按確認 → 被呼叫一次', async () => {
-    m.deleteCategory.mockResolvedValue(undefined)
-    const w = await mountList()
-    await w.get('[data-testid="category-1"] [data-testid="delete-btn"]').trigger('click')
-    await w.get('[data-testid="confirm-ok"]').trigger('click')
-    await flushPromises()
-    expect(m.deleteCategory).toHaveBeenCalledTimes(1)
-    expect(m.deleteCategory).toHaveBeenCalledWith(1)
-  })
-
-  it('後端拒絕時畫面顯示 detail 原句', async () => {
-    m.deleteCategory.mockRejectedValue(new Error('分類資料夾裡還有其他檔案:筆記.docx'))
-    const w = await mountList()
-    await w.get('[data-testid="category-1"] [data-testid="delete-btn"]').trigger('click')
-    await w.get('[data-testid="confirm-ok"]').trigger('click')
-    await flushPromises()
-    expect(w.get('[data-testid="error"]').text()).toBe('分類資料夾裡還有其他檔案:筆記.docx')
-  })
-
-  it('新增分類呼叫 createCategory 並清空輸入', async () => {
-    m.createCategory.mockResolvedValue({ id: 3, name: '新', item_count: 0 })
-    const w = await mountList()
-    await w.get('[data-testid="new-category"]').setValue('新')
-    await w.get('form').trigger('submit')
-    await flushPromises()
-    expect(m.createCategory).toHaveBeenCalledWith('新')
-    expect((w.get('[data-testid="new-category"]').element as HTMLInputElement).value).toBe('')
-  })
-
-  it('改名送出 renameCategory', async () => {
-    m.renameCategory.mockResolvedValue({ id: 1, name: '週會', item_count: 2 })
-    const w = await mountList()
-    await w.get('[data-testid="category-1"] [data-testid="rename-btn"]').trigger('click')
-    await w.get('[data-testid="rename-input"]').setValue('週會')
-    await w.get('[data-testid="rename-commit"]').trigger('click')
-    await flushPromises()
-    expect(m.renameCategory).toHaveBeenCalledWith(1, '週會')
+    await w.get('[data-testid="category-1"] .name').trigger('click')
+    expect(w.emitted('select')?.[0]).toEqual([1])
+    await w.get('[data-testid="category-all"]').trigger('click')
+    expect(w.emitted('select')?.[1]).toEqual([null])
   })
 })
