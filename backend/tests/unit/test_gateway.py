@@ -194,3 +194,63 @@ async def test_embeds_in_batches_of_100_each_recorded(fake_transport: FakeTransp
     assert len(result.vectors) == 250
     assert len(await _usage_rows()) == 3
     assert result.usage.input_tokens == 30
+
+
+# --- 語音轉寫(design D8):費用一律記未知 ---
+
+WAV = b"RIFF" + bytes(40)
+TEXT_SCHEMA = {"type": "object"}
+
+
+async def test_transcribe_without_key_does_not_touch_the_transport(fake_transport: FakeTransport) -> None:
+    with pytest.raises(LlmError) as caught:
+        await _gateway(fake_transport).transcribe("transcription", "s", "p", WAV, "audio/wav", TEXT_SCHEMA)
+    assert caught.value.code == "no_key"
+    assert fake_transport.total_calls == 0
+    assert await _usage_rows() == []
+
+
+async def test_transcribe_records_unknown_cost_but_keeps_the_price_snapshot(
+    fake_transport: FakeTransport,
+) -> None:
+    await _set_key()
+    fake_transport.text = json.dumps({"text": "預算何時審查"})
+    fake_transport.usage = TransportUsage(3000, 50, 0)
+    result = await _gateway(fake_transport).transcribe(
+        "transcription", "sys", "prompt", WAV, "audio/wav", TEXT_SCHEMA
+    )
+    assert result.data == {"text": "預算何時審查"} and result.usage.cost_usd is None
+    [row] = await _usage_rows()
+    assert (row.purpose, row.ok, row.error_code, row.estimated) == ("transcription", True, None, False)
+    assert row.cost_usd is None
+    assert (row.price_input, row.price_output) == (1.5, 9.0)
+    assert (row.input_tokens, row.output_tokens) == (3000, 50)
+    [call] = fake_transport.transcribe_calls
+    assert (call["audio_len"], call["mime_type"], call["api_key"]) == (len(WAV), "audio/wav", KEY)
+    assert fake_transport.transcribe_audio == [WAV]
+
+
+async def test_transcribe_timeout_is_network_with_zero_estimated_tokens_and_unknown_cost(
+    fake_transport: FakeTransport,
+) -> None:
+    await _set_key()
+    fake_transport.error = TimeoutError()
+    with pytest.raises(LlmError) as caught:
+        await _gateway(fake_transport).transcribe("transcription", "s", "p", WAV, "audio/wav", TEXT_SCHEMA)
+    assert caught.value.code == "network"
+    [row] = await _usage_rows()
+    assert (row.input_tokens, row.output_tokens, row.estimated, row.ok) == (0, 0, True, False)
+    assert row.cost_usd is None  # 不是 0
+
+
+async def test_transcribe_non_json_is_bad_response_but_still_records_tokens(
+    fake_transport: FakeTransport,
+) -> None:
+    await _set_key()
+    fake_transport.text = "不是 JSON"
+    fake_transport.usage = TransportUsage(3000, 50, 0)
+    with pytest.raises(LlmError) as caught:
+        await _gateway(fake_transport).transcribe("transcription", "s", "p", WAV, "audio/wav", TEXT_SCHEMA)
+    assert caught.value.code == "bad_response" and caught.value.cost_usd is None
+    [row] = await _usage_rows()
+    assert (row.ok, row.error_code, row.input_tokens, row.cost_usd) == (False, "bad_response", 3000, None)

@@ -9,6 +9,7 @@ from app.llm.errors import HTTP_STATUS, LlmError
 from app.llm.gateway import LlmGateway
 from app.routers._errors import to_http
 from app.schemas.ask import AskRequest, AskResult, SourceRead
+from app.schemas.conversations import turn_of
 from app.services.library.errors import LibraryError
 from app.services.library.kb_files import KbFileError
 from app.services.library.kb_location import KbLocationError
@@ -26,7 +27,9 @@ async def ask(
     gateway: LlmGateway = Depends(get_gateway),
 ) -> AskResult:
     try:
-        outcome = await service.ask(db, gateway, payload.question, payload.category_ids)
+        outcome = await service.ask(
+            db, gateway, payload.question, payload.category_ids, payload.conversation_id
+        )
     except service.AskUnavailableError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except LlmError as exc:
@@ -40,4 +43,6 @@ async def ask(
         sources=[SourceRead(**vars(s)) for s in outcome.sources],
         excluded_items=outcome.excluded_items,
         cost_usd=outcome.cost_usd,
+        conversation_id=outcome.conversation_id,
+        turn=turn_of(outcome.turn),
     )

@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.llm.errors import ErrorCode, LlmError, classify_exception
 from app.llm.pricing import EMBEDDING_DIMS, PriceRow, compute_cost
-from app.llm.transport import Transport, TransportUsage
+from app.llm.transport import Transport, TransportGenerate, TransportUsage
 from app.services import settings as settings_service
 from app.services import usage as usage_service
 
@@ -89,8 +89,14 @@ class LlmGateway:
         ok: bool,
         error_code: ErrorCode | None,
         estimated: bool,
+        unknown_cost: bool = False,
     ) -> CallUsage:
-        cost = compute_cost(price, usage.input_tokens, usage.output_tokens, usage.thinking_tokens)
+        # unknown_cost:音訊輸入另有單價、單價表沒有這一欄,費用一律記未知(None),MUST NOT 以文字單價冒充。
+        cost = (
+            None
+            if unknown_cost
+            else compute_cost(price, usage.input_tokens, usage.output_tokens, usage.thinking_tokens)
+        )
         async with self._session_factory() as db:
             await usage_service.record_usage(
                 db,
@@ -112,7 +118,14 @@ class LlmGateway:
             model, usage.input_tokens, usage.output_tokens, usage.thinking_tokens, cost
         )
 
-    async def _fail(self, purpose: str, model: str, price: PriceRow | None, exc: Exception) -> LlmError:
+    async def _fail(
+        self,
+        purpose: str,
+        model: str,
+        price: PriceRow | None,
+        exc: Exception,
+        unknown_cost: bool = False,
+    ) -> LlmError:
         """傳輸層失敗:token 未知,記 0 並標示估計;回傳分類後的錯誤讓呼叫端 raise。"""
         error = classify_exception(exc)
         await self._record(
@@ -123,6 +136,7 @@ class LlmGateway:
             ok=False,
             error_code=error.code,
             estimated=True,
+            unknown_cost=unknown_cost,
         )
         return error
 
@@ -140,7 +154,44 @@ class LlmGateway:
             raise  # 程式缺陷(例如測試守門)不是 Gemini 失敗,不歸類、不記用量
         except Exception as exc:  # noqa: BLE001 - SDK 例外種類多,一律分類
             raise await self._fail(purpose, model, price, exc) from None
+        return await self._finish_json(purpose, model, price, response, unknown_cost=False)
 
+    async def transcribe(
+        self,
+        purpose: str,
+        system: str,
+        prompt: str,
+        audio: bytes,
+        mime_type: str,
+        schema: dict[str, Any],
+    ) -> GenerateResult:
+        """音訊轉文字(design D8):流程同 generate_json,但費用一律記未知(單價表沒有音訊輸入單價)。"""
+        api_key, model, price = await self._prepare("text")
+        try:
+            response = await self._transport.transcribe(
+                api_key=api_key,
+                model=model,
+                system=system,
+                prompt=prompt,
+                audio=audio,
+                mime_type=mime_type,
+                json_schema=schema,
+            )
+        except AssertionError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise await self._fail(purpose, model, price, exc, unknown_cost=True) from None
+        return await self._finish_json(purpose, model, price, response, unknown_cost=True)
+
+    async def _finish_json(
+        self,
+        purpose: str,
+        model: str,
+        price: PriceRow | None,
+        response: TransportGenerate,
+        *,
+        unknown_cost: bool,
+    ) -> GenerateResult:
         data: dict[str, Any] | None = None
         bad: LlmError | None = None
         if not response.text or not response.text.strip():
@@ -163,6 +214,7 @@ class LlmGateway:
             ok=bad is None,
             error_code=bad.code if bad else None,
             estimated=False,
+            unknown_cost=unknown_cost,
         )
         if bad is not None:
             bad.cost_usd = call_usage.cost_usd

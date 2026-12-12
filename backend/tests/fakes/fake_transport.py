@@ -62,10 +62,17 @@ class FakeTransport:
     generate_calls: list[dict[str, Any]] = field(default_factory=list)
     embed_calls: list[dict[str, Any]] = field(default_factory=list)
     count_calls: list[list[str]] = field(default_factory=list)
+    transcribe_calls: list[dict[str, Any]] = field(default_factory=list)
+    transcribe_audio: list[bytes] = field(default_factory=list)  # 收到的原始位元組(斷言「傳輸層收到的與上傳的一致」)
 
     @property
     def total_calls(self) -> int:
-        return len(self.generate_calls) + len(self.embed_calls) + len(self.count_calls)
+        return (
+            len(self.generate_calls)
+            + len(self.embed_calls)
+            + len(self.count_calls)
+            + len(self.transcribe_calls)
+        )
 
     @property
     def embedded_texts(self) -> list[str]:
@@ -88,6 +95,34 @@ class FakeTransport:
             raise self.generate_error
         text = self.generate_handler(call) if self.generate_handler else self.text
         return TransportGenerate(text=text, usage=self.usage)
+
+    async def transcribe(
+        self,
+        *,
+        api_key: str,
+        model: str,
+        system: str,
+        prompt: str,
+        audio: bytes,
+        mime_type: str,
+        json_schema: dict[str, Any] | None,
+    ) -> TransportGenerate:
+        self.transcribe_calls.append(
+            {
+                "api_key": api_key,
+                "model": model,
+                "system": system,
+                "prompt": prompt,
+                "audio_len": len(audio),
+                "mime_type": mime_type,
+            }
+        )
+        self.transcribe_audio.append(audio)
+        if self.error is not None:
+            raise self.error
+        if self.generate_error is not None:
+            raise self.generate_error
+        return TransportGenerate(text=self.text, usage=self.usage)
 
     async def embed(
         self, *, api_key: str, model: str, texts: list[str], dims: int

@@ -71,6 +71,8 @@ const PURPOSE_LABEL: Record<string, string> = {
   answer: '問答回答',
   query_embedding: '問題向量',
   index_embedding: '建索引',
+  query_rewrite: '問題改寫',
+  transcription: '語音轉寫',
 }
 const SOURCE_LABEL: Record<string, string> = { default: '預設', env: '環境設定', ui: '設定頁' }
 const GLOBAL_LABEL: Record<string, string> = {

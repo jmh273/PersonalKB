@@ -3,14 +3,26 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../src/services/api', () => ({ listCategories: vi.fn() }))
 vi.mock('../../src/services/ask', () => ({ ask: vi.fn() }))
+vi.mock('../../src/services/conversations', () => ({
+  listConversations: vi.fn(),
+  getConversation: vi.fn(),
+  renameConversation: vi.fn(),
+  deleteConversation: vi.fn(),
+}))
+vi.mock('../../src/services/settings', () => ({ getSettings: vi.fn() }))
 
 import * as api from '../../src/services/api'
 import * as askSvc from '../../src/services/ask'
-import type { AskResult, Source } from '../../src/services/ask'
+import type { AskResult, Source, StoredSource, Turn } from '../../src/services/ask'
+import * as convSvc from '../../src/services/conversations'
+import * as settingsSvc from '../../src/services/settings'
 import AskView from '../../src/views/AskView.vue'
+import { FakeRecognition, fakeEnv } from './speechFakes'
 
 const m = vi.mocked(askSvc)
 const cats = vi.mocked(api)
+const conv = vi.mocked(convSvc)
+const settings = vi.mocked(settingsSvc)
 
 const RouterLinkStub = {
   props: ['to'],
@@ -36,16 +48,34 @@ function src(over: Partial<Source> & { code: number }): Source {
   }
 }
 
+// 由同一份輸入組出 turn(D11.3)
 function result(over: Partial<AskResult> = {}): AskResult {
-  return {
-    status: 'answered',
-    answer: '預算[S1]週三[S2]。',
-    reason: null,
+  const base = {
+    status: 'answered' as const,
+    answer: '預算[S1]週三[S2]。' as string | null,
+    reason: null as string | null,
     sources: [src({ code: 1 }), src({ code: 2, timed: false, start_ms: null })],
     excluded_items: 0,
-    cost_usd: 0.006,
+    cost_usd: 0.006 as number | null,
     ...over,
   }
+  const turn: Turn = {
+    id: 1,
+    seq: 1,
+    question: '預算何時審查',
+    standalone_question: null,
+    rewrite_fallback: false,
+    category_ids: null,
+    category_names: null,
+    status: base.status,
+    answer: base.answer,
+    reason: base.reason,
+    sources: base.sources.map((s): StoredSource => ({ ...s, available: true })),
+    excluded_items: base.excluded_items,
+    cost_usd: base.cost_usd,
+    created_at: '2026-12-12T01:00:00+00:00',
+  }
+  return { ...base, conversation_id: 1, turn }
 }
 
 async function mountView() {
@@ -53,6 +83,32 @@ async function mountView() {
     { id: 1, name: '會議', item_count: 2 },
     { id: 2, name: '講座', item_count: 1 },
   ])
+  conv.listConversations.mockResolvedValue([])
+  settings.getSettings.mockResolvedValue({
+    key: { state: 'set', last4: 'abcd' },
+    text_model: 'm',
+    embedding_model: 'e',
+    prices: [],
+    kb_dir: { path: 'D:\\KB', source: 'default', item_count: 0 },
+  })
+  const wrapper = mount(AskView, { global: { stubs: { RouterLink: RouterLinkStub } } })
+  await flushPromises()
+  return wrapper
+}
+
+// 與 mountView 相同,但保留呼叫端先設好的 listConversations 回傳
+async function mountView2() {
+  cats.listCategories.mockResolvedValue([
+    { id: 1, name: '會議', item_count: 2 },
+    { id: 2, name: '講座', item_count: 1 },
+  ])
+  settings.getSettings.mockResolvedValue({
+    key: { state: 'set', last4: 'abcd' },
+    text_model: 'm',
+    embedding_model: 'e',
+    prices: [],
+    kb_dir: { path: 'D:\\KB', source: 'default', item_count: 0 },
+  })
   const wrapper = mount(AskView, { global: { stubs: { RouterLink: RouterLinkStub } } })
   await flushPromises()
   return wrapper
@@ -136,8 +192,8 @@ describe('AskView 結果', () => {
 
     m.ask.mockResolvedValue(result({ cost_usd: null }))
     await submit(wrapper)
-    await wrapper.get('[data-testid="cost-toggle"]').trigger('click')
-    expect(wrapper.get('[data-testid="cost"]').text()).toBe('—')
+    await wrapper.findAll('[data-testid="cost-toggle"]').at(-1)!.trigger('click')
+    expect(wrapper.findAll('[data-testid="cost"]').at(-1)!.text()).toBe('—')
   })
 
   it('not_found → 找不到、沒有出處清單', async () => {
@@ -166,7 +222,8 @@ describe('AskView 結果', () => {
     expect(wrapper.get('[data-testid="excluded"]').text()).toBe('1 筆未納入')
     m.ask.mockResolvedValue(result({ excluded_items: 0 }))
     await submit(wrapper)
-    expect(wrapper.find('[data-testid="excluded"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="excluded"]').length).toBe(1)
+    expect(wrapper.findAll('[data-testid="turn"]').at(-1)!.find('[data-testid="excluded"]').exists()).toBe(false)
   })
 
   it('service 拋錯 → 顯示 detail 原句', async () => {
@@ -176,7 +233,7 @@ describe('AskView 結果', () => {
     expect(wrapper.get('[data-testid="error"]').text()).toBe('尚未設定 Gemini 金鑰,請到「設定」頁輸入金鑰。')
   })
 
-  it('送出第二題時第一題的回答與出處被清掉', async () => {
+  it('送出第二題時第一題的回答保留、第二題在其下方', async () => {
     m.ask.mockResolvedValueOnce(result())
     const wrapper = await mountView()
     await submit(wrapper)
@@ -184,10 +241,16 @@ describe('AskView 結果', () => {
     let finish: (r: AskResult) => void = () => {}
     m.ask.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
     await submit(wrapper, '第二題')
-    expect(wrapper.find('[data-testid="answer-body"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="source-list"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="answer-body"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="source-list"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="turn"]').length).toBe(2)
+    expect(wrapper.findAll('[data-testid="turn-question"]').at(-1)!.text()).toBe('第二題')
+    expect(wrapper.get('[data-testid="turn-pending"]').text()).toBe('查詢中…')
     finish(result({ status: 'not_found', answer: null, sources: [] }))
     await flushPromises()
+    expect(wrapper.findAll('[data-testid="turn"]').length).toBe(2)
+    expect(wrapper.find('[data-testid="answer-body"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="not-found"]').exists()).toBe(true)
   })
 
   it('失敗後再問成功 → 錯誤被清掉', async () => {
@@ -260,5 +323,221 @@ describe('AskView 頁首(app-shell)', () => {
     const title = wrapper.get('[data-testid="page-title"]')
     expect(title.element.tagName).toBe('H1')
     expect(title.text()).toBe('問答')
+  })
+})
+
+describe('AskView 對話(ask-conversations)', () => {
+  function convResult(id: number, seq: number, question: string, over: Partial<Turn> = {}): AskResult {
+    const r = result()
+    return { ...r, conversation_id: id, turn: { ...r.turn, id: seq, seq, question, ...over } }
+  }
+
+  it('接續時 ask 的第三參數為第一次回應的 conversation_id', async () => {
+    m.ask.mockResolvedValueOnce(convResult(7, 1, '預算何時審查'))
+    const wrapper = await mountView()
+    await submit(wrapper)
+    expect(m.ask).toHaveBeenLastCalledWith('預算何時審查', null)
+    m.ask.mockResolvedValueOnce(convResult(7, 2, '那是誰提的'))
+    await submit(wrapper, '那是誰提的')
+    expect(m.ask).toHaveBeenLastCalledWith('那是誰提的', null, 7)
+  })
+
+  it('成功後重讀清單', async () => {
+    m.ask.mockResolvedValueOnce(convResult(7, 1, '預算何時審查'))
+    const wrapper = await mountView()
+    const before = conv.listConversations.mock.calls.length
+    await submit(wrapper)
+    expect(conv.listConversations.mock.calls.length).toBe(before + 1)
+  })
+
+  it('失敗時輸入框恢復原問題、沒有新增輪次、顯示原因', async () => {
+    m.ask.mockResolvedValueOnce(convResult(7, 1, '預算何時審查'))
+    const wrapper = await mountView()
+    await submit(wrapper)
+    m.ask.mockRejectedValueOnce(new Error('連不上 Gemini'))
+    await submit(wrapper, '那是誰提的')
+    expect(wrapper.findAll('[data-testid="turn"]').length).toBe(1)
+    expect((wrapper.get('[data-testid="question"]').element as HTMLTextAreaElement).value).toBe('那是誰提的')
+    expect(wrapper.get('[data-testid="error"]').text()).toBe('連不上 Gemini')
+  })
+
+  function oldConversation(lastIds: number[] | null) {
+    const r = result()
+    return {
+      id: 9,
+      title: '舊對話',
+      created_at: '2026-12-01T01:00:00+00:00',
+      updated_at: '2026-12-01T01:00:00+00:00',
+      turns: [{ ...r.turn, id: 1, seq: 1, category_ids: lastIds, category_names: lastIds ? ['講座'] : null }],
+    }
+  }
+
+  const summary = {
+    id: 9,
+    title: '舊對話',
+    created_at: '2026-12-01T01:00:00+00:00',
+    updated_at: '2026-12-01T01:00:00+00:00',
+    turn_count: 1,
+  }
+
+  it('選取舊對話 → 顯示輪次、範圍恢復為最後一輪(分類仍在)', async () => {
+    conv.listConversations.mockResolvedValue([summary])
+    conv.getConversation.mockResolvedValue(oldConversation([2]))
+    const w = await mountView2()
+    await w.get('[data-testid="conversation-pick-9"]').trigger('click')
+    await flushPromises()
+    expect(conv.getConversation).toHaveBeenCalledWith(9)
+    expect(w.findAll('[data-testid="turn"]').length).toBe(1)
+    expect((w.get('[data-testid="scope-some"]').element as HTMLInputElement).checked).toBe(true)
+    expect((w.get('[data-testid="scope-category-2"]').element as HTMLInputElement).checked).toBe(true)
+    expect(w.find('[data-testid="scope-dropped"]').exists()).toBe(false)
+  })
+
+  it('舊範圍的分類都已不存在 → 全部並顯示提示;該輪旁仍顯示舊名稱', async () => {
+    conv.listConversations.mockResolvedValue([summary])
+    conv.getConversation.mockResolvedValue(oldConversation([99]))
+    const w = await mountView2()
+    await w.get('[data-testid="conversation-pick-9"]').trigger('click')
+    await flushPromises()
+    expect((w.get('[data-testid="scope-all"]').element as HTMLInputElement).checked).toBe(true)
+    expect(w.get('[data-testid="scope-dropped"]').text()).toBe('上一輪選的分類已不存在,已改為全部')
+    expect(w.get('[data-testid="turn-scope"]').text()).toBe('範圍:講座')
+  })
+
+  it('刪除目前對話後右欄沒有輪次', async () => {
+    conv.listConversations.mockResolvedValue([summary])
+    conv.getConversation.mockResolvedValue(oldConversation(null))
+    conv.deleteConversation.mockResolvedValue(undefined)
+    const w = await mountView2()
+    await w.get('[data-testid="conversation-pick-9"]').trigger('click')
+    await flushPromises()
+    expect(w.findAll('[data-testid="turn"]').length).toBe(1)
+    await w.get('[data-testid="conversation-delete-9"]').trigger('click')
+    await w.get('[data-testid="confirm-ok"]').trigger('click')
+    await flushPromises()
+    expect(conv.deleteConversation).toHaveBeenCalledWith(9)
+    expect(w.findAll('[data-testid="turn"]').length).toBe(0)
+  })
+
+  it('新對話按鈕 → 右欄清空,下一題不帶 conversation_id', async () => {
+    m.ask.mockResolvedValue(convResult(7, 1, '預算何時審查'))
+    const w = await mountView()
+    await submit(w)
+    await w.get('[data-testid="new-conversation"]').trigger('click')
+    expect(w.findAll('[data-testid="turn"]').length).toBe(0)
+    await submit(w, '另一題')
+    expect(m.ask).toHaveBeenLastCalledWith('另一題', null)
+  })
+
+  it('處理函式層的 busy 防護:請求中再觸發送出、新對話、選取對話都不動作', async () => {
+    conv.listConversations.mockResolvedValue([summary])
+    conv.getConversation.mockResolvedValue(oldConversation(null))
+    let finish: (r: AskResult) => void = () => {}
+    m.ask.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+    const w = await mountView2()
+    await submit(w)
+    expect(m.ask).toHaveBeenCalledTimes(1)
+    // 直接觸發表單 submit(繞過停用的按鈕),輸入框補上新字
+    await w.get('[data-testid="question"]').setValue('第二題')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(m.ask).toHaveBeenCalledTimes(1)
+    // 繞過停用的清單按鈕,直接由元件發事件
+    const list = w.findComponent({ name: 'ConversationList' })
+    list.vm.$emit('select', 9)
+    list.vm.$emit('new')
+    await flushPromises()
+    expect(conv.getConversation).not.toHaveBeenCalled()
+    expect(w.findAll('[data-testid="turn"]').length).toBe(1) // 仍是進行中的那一題,沒被清掉
+    expect((w.get('[data-testid="question"]').element as HTMLTextAreaElement).value).toBe('第二題')
+    finish(convResult(9, 1, '預算何時審查'))
+    await flushPromises()
+    expect(w.findAll('[data-testid="turn"]').length).toBe(1)
+  })
+
+  it('busy 時清單停用', async () => {
+    conv.listConversations.mockResolvedValue([summary])
+    let finish: (r: AskResult) => void = () => {}
+    m.ask.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+    const w = await mountView2()
+    await submit(w)
+    expect(w.get('[data-testid="conversation-pick-9"]').attributes('disabled')).toBeDefined()
+    expect(w.get('[data-testid="new-conversation"]').attributes('disabled')).toBeDefined()
+    finish(convResult(9, 2, '預算何時審查'))
+    await flushPromises()
+    expect(w.get('[data-testid="conversation-pick-9"]').attributes('disabled')).toBeUndefined()
+  })
+})
+
+describe('AskView 語音輸入(只填入輸入框、不自動送出)', () => {
+  const settle = () => new Promise((r) => setTimeout(r, 30))
+  const textarea = (w: Awaited<ReturnType<typeof mountView>>) =>
+    w.get('[data-testid="question"]').element as HTMLTextAreaElement
+
+  async function mountWithSpeech(over: Parameters<typeof fakeEnv>[0]) {
+    const fake = fakeEnv(over)
+    cats.listCategories.mockResolvedValue([{ id: 1, name: '會議', item_count: 2 }])
+    conv.listConversations.mockResolvedValue([])
+    const wrapper = mount(AskView, {
+      props: { speechEnv: fake.env },
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+    return { wrapper, fake }
+  }
+
+  it('瀏覽器辨識:聆聽中輸入框唯讀;出字後 ask 沒被呼叫、輸入框為「請問 預算何時審查」', async () => {
+    const { wrapper } = await mountWithSpeech({ SpeechRecognition: FakeRecognition })
+    await wrapper.get('[data-testid="question"]').setValue('請問')
+    await wrapper.get('[data-testid="mic-button"]').trigger('click')
+    expect(wrapper.get('[data-testid="question"]').attributes('readonly')).toBeDefined()
+    FakeRecognition.last!.emit([{ isFinal: false, text: '預算' }])
+    await flushPromises()
+    expect(textarea(wrapper).value).toBe('請問 預算')
+    FakeRecognition.last!.emit([{ isFinal: true, text: '預算何時審查' }])
+    await wrapper.get('[data-testid="mic-button"]').trigger('click') // 停止
+    await flushPromises()
+    expect(m.ask).not.toHaveBeenCalled()
+    expect(textarea(wrapper).value).toBe('請問 預算何時審查')
+    expect(wrapper.get('[data-testid="question"]').attributes('readonly')).toBeUndefined()
+  })
+
+  it('Gemini 路:出字後 ask 沒被呼叫', async () => {
+    const { wrapper, fake } = await mountWithSpeech({})
+    await wrapper.get('[data-testid="mic-button"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="mic-button"]').trigger('click')
+    await settle()
+    expect(fake.transcribe).toHaveBeenCalledTimes(1)
+    expect(textarea(wrapper).value).toBe('預算')
+    expect(m.ask).not.toHaveBeenCalled()
+  })
+
+  it('送出中麥克風停用', async () => {
+    let finish: (r: AskResult) => void = () => {}
+    m.ask.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+    const { wrapper } = await mountWithSpeech({ SpeechRecognition: FakeRecognition })
+    expect(wrapper.get('[data-testid="mic-button"]').attributes('disabled')).toBeUndefined()
+    await submit(wrapper)
+    expect(wrapper.get('[data-testid="mic-button"]').attributes('disabled')).toBeDefined()
+    finish(result())
+    await flushPromises()
+    expect(wrapper.get('[data-testid="mic-button"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('隱私說明:可用時顯示原句、不可用時不顯示;獨立一行,不在按鈕列容器內', async () => {
+    const PRIVACY =
+      '語音會送到外部服務轉成文字:瀏覽器內建辨識送到瀏覽器廠商(Chrome 為 Google、Edge 為微軟),不支援時改送 Gemini;本系統不保存錄音。'
+    const { wrapper } = await mountWithSpeech({ SpeechRecognition: FakeRecognition })
+    const privacy = wrapper.get('[data-testid="mic-privacy"]')
+    expect(privacy.text()).toBe(PRIVACY)
+    const row = wrapper.get('[data-testid="submit"]').element.parentElement!
+    expect(row.contains(wrapper.get('[data-testid="mic-button"]').element)).toBe(true)
+    expect(row.contains(privacy.element)).toBe(false)
+    // 在輸入框之後(輸入區下方)
+    const order = wrapper.get('[data-testid="question"]').element.compareDocumentPosition(privacy.element)
+    expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const off = await mountWithSpeech({ isSecureContext: false })
+    expect(off.wrapper.find('[data-testid="mic-privacy"]').exists()).toBe(false)
   })
 })

@@ -1,7 +1,7 @@
 """問答協調(design D9、D10):範圍過濾 → 兩路檢索 → RRF 合併 → 依據帳 → Gemini 生成 → 出處驗證 → 組出處。
 
 不碰 HTTP:輸入無效丟 `InvalidInputError`、範圍內沒有可用段落丟 `AskUnavailableError`,Gemini 失敗丟
-`LlmError`,由 router 對應成 HTTP 狀態。每題獨立,不帶任何先前的問答。
+`LlmError`,由 router 對應成 HTTP 狀態。接續提問時前文只用於改寫問題(`rewrite`),回答生成不帶任何先前的問答。
 常數是起點(🟡 未量測,用真實資料問過再調):`ROUTE_TOP` 每路取前幾名、`LEDGER_SIZE` 依據帳段數
 (探索文件「8～12 段」取中間)、`EXCERPT_CHARS` 出處摘錄長度。
 """
@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.llm.errors import LlmError
 from app.llm.gateway import LlmGateway, sum_costs
-from app.models import Item, Segment
+from app.models import Category, Conversation, ConversationTurn, Item, Segment
 from app.services import settings as settings_service
 from app.services import usage as usage_service
 from app.services.index import jobs, state
@@ -28,7 +28,7 @@ from app.services.index.fusion import RESERVED_PER_ROUTE, RRF_K, rrf_merge
 from app.services.index.segments import segments_generation
 from app.services.index.vector_store import VectorSet
 from app.services.library.errors import InvalidInputError
-from app.services.qa import citations, ledger
+from app.services.qa import citations, conversations, ledger, rewrite
 
 ROUTE_TOP = 50
 LEDGER_SIZE = 10
@@ -66,6 +66,8 @@ class AskOutcome:
     sources: list[Source]
     excluded_items: int
     cost_usd: float | None
+    conversation_id: int
+    turn: ConversationTurn
 
 
 # --- 檢索用的快取:BM25 以(段落表變更次數 + 項目標題)當版本;float32 矩陣以向量集物件當版本 ---
@@ -160,6 +162,7 @@ async def ask(
     gateway: LlmGateway,
     question: str,
     category_ids: Sequence[int] | None,
+    conversation_id: int | None = None,
 ) -> AskOutcome:
     question = question.strip()
     if not question:
@@ -167,6 +170,12 @@ async def ask(
     if category_ids is not None and len(category_ids) == 0:
         raise InvalidInputError("請至少選擇一個分類")
     scope = None if category_ids is None else set(category_ids)
+    # 對話不存在 → NotFoundError,此時還沒呼叫 Gemini。
+    history = (
+        await conversations.recent_history(db, conversation_id, rewrite.HISTORY_TURNS)
+        if conversation_id is not None
+        else []
+    )
 
     queued, running = jobs.queue_snapshot()
     analysis = await state.analyze(db, queued=queued, running=running)
@@ -181,12 +190,16 @@ async def ask(
         raise AskUnavailableError(_unavailable_reason(analysis))
     excluded = sum(1 for i in in_scope if i.state != "ready")
 
+    # 範圍檢查已過才改寫:範圍內沒資料時連改寫的錢都不花。有前文才改寫,新對話第一題不改寫。
+    rewritten = await rewrite.rewrite(gateway, history, question) if history else None
+    search_question = rewritten.query if rewritten is not None else question
+
     # 全部候選都來自 fresh 的向量集,所以這裡一定是 VectorSet。
     vectors = analysis.vectors
     assert isinstance(vectors, VectorSet)
 
-    embedded = await gateway.embed(usage_service.PURPOSE_QUERY_EMBEDDING, [query_text(question)])
-    literal = [sid for sid, _score in _bm25_for(analysis).search(question, candidates, ROUTE_TOP)]
+    embedded = await gateway.embed(usage_service.PURPOSE_QUERY_EMBEDDING, [query_text(search_question)])
+    literal = [sid for sid, _score in _bm25_for(analysis).search(search_question, candidates, ROUTE_TOP)]
     semantic = _vector_ranking(vectors, embedded.vectors[0], candidates)
     merged = rrf_merge(literal, semantic, LEDGER_SIZE, RRF_K, RESERVED_PER_ROUTE)
 
@@ -221,7 +234,7 @@ async def ask(
     generated = await gateway.generate_json(
         usage_service.PURPOSE_ANSWER,
         ledger.SYSTEM_PROMPT,
-        ledger.build_prompt(question, entries),
+        ledger.build_prompt(search_question, entries),
         ledger.RESPONSE_SCHEMA,
     )
     found, answer = generated.data.get("found"), generated.data.get("answer")
@@ -229,29 +242,102 @@ async def ask(
         error = LlmError("bad_response", "Gemini 回傳的 JSON 缺少 found 或 answer,請再試一次。")
         error.cost_usd = generated.usage.cost_usd
         raise error
-    cost = sum_costs([embedded.usage.cost_usd, generated.usage.cost_usd])
+    costs = [embedded.usage.cost_usd, generated.usage.cost_usd]
+    if rewritten is not None:
+        costs.insert(0, rewritten.cost_usd)
+    cost = sum_costs(costs)
 
     verdict = citations.verify(found, answer, len(entries))
+    sources = _cited_sources(verdict, entries)
+    conversation, turn = await _save_turn(
+        db, conversation_id, question, rewritten, category_ids, verdict, sources, excluded, cost
+    )
+    return AskOutcome(
+        verdict.status, verdict.answer, verdict.reason, sources, excluded, cost, conversation.id, turn
+    )
+
+
+def _cited_sources(verdict: citations.Verdict, entries: list[ledger.LedgerEntry]) -> list[Source]:
+    """answered 才有出處:被引用的代號依第一次出現的順序。"""
     sources: list[Source] = []
-    if verdict.status == "answered":
-        for code in verdict.cited:
-            entry = entries[code - 1]
-            sources.append(
-                Source(
-                    code=code,
-                    item_id=entry.item_id,
-                    title=entry.title,
-                    category_name=entry.category_name,
-                    timed=entry.timed,
-                    start_ms=entry.start_ms if entry.timed else None,
-                    end_ms=entry.end_ms if entry.timed else None,
-                    excerpt=_excerpt(entry.text),
-                    kind="document" if entry.kind == "document" else "recording",
-                    doc_type=_doc_type(entry.doc_type),
-                    page=entry.page,
-                    heading_path=entry.heading_path,
-                    line_from=entry.line_from,
-                    line_to=entry.line_to,
-                )
+    if verdict.status != "answered":
+        return sources
+    for code in verdict.cited:
+        entry = entries[code - 1]
+        sources.append(
+            Source(
+                code=code,
+                item_id=entry.item_id,
+                title=entry.title,
+                category_name=entry.category_name,
+                timed=entry.timed,
+                start_ms=entry.start_ms if entry.timed else None,
+                end_ms=entry.end_ms if entry.timed else None,
+                excerpt=_excerpt(entry.text),
+                kind="document" if entry.kind == "document" else "recording",
+                doc_type=_doc_type(entry.doc_type),
+                page=entry.page,
+                heading_path=entry.heading_path,
+                line_from=entry.line_from,
+                line_to=entry.line_to,
             )
-    return AskOutcome(verdict.status, verdict.answer, verdict.reason, sources, excluded, cost)
+        )
+    return sources
+
+
+async def _save_turn(
+    db: AsyncSession,
+    conversation_id: int | None,
+    question: str,
+    rewritten: rewrite.RewriteOutcome | None,
+    category_ids: Sequence[int] | None,
+    verdict: citations.Verdict,
+    sources: list[Source],
+    excluded: int,
+    cost: float | None,
+) -> tuple[Conversation, ConversationTurn]:
+    return await conversations.append_turn(
+        db,
+        conversation_id,
+        conversations.TurnData(
+            question=question,
+            standalone_question=rewritten.standalone if rewritten else None,
+            rewrite_fallback=rewritten.fallback if rewritten else False,
+            category_ids=None if category_ids is None else list(category_ids),
+            category_names=await _category_names(db, category_ids),
+            status=verdict.status,
+            answer=verdict.answer,
+            reason=verdict.reason,
+            excluded_items=excluded,
+            cost_usd=cost,
+            sources=[_snapshot(s) for s in sources],
+        ),
+    )
+
+
+async def _category_names(db: AsyncSession, category_ids: Sequence[int] | None) -> list[str] | None:
+    """範圍的分類名快照(依傳入順序);None = 全部。"""
+    if category_ids is None:
+        return None
+    rows = await db.execute(select(Category.id, Category.name).where(Category.id.in_(category_ids)))
+    names = {cid: name for cid, name in rows.all()}
+    return [names[cid] for cid in category_ids if cid in names]
+
+
+def _snapshot(source: Source) -> conversations.SourceData:
+    return conversations.SourceData(
+        code=source.code,
+        item_id=source.item_id,
+        title=source.title,
+        category_name=source.category_name,
+        kind=source.kind,
+        doc_type=source.doc_type,
+        timed=source.timed,
+        start_ms=source.start_ms,
+        end_ms=source.end_ms,
+        page=source.page,
+        heading_path=source.heading_path,
+        line_from=source.line_from,
+        line_to=source.line_to,
+        excerpt=source.excerpt,
+    )

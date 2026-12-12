@@ -482,3 +482,263 @@ async def test_md_source_prompt_has_heading_path_and_line_range(heading_world: W
         2,
         3,
     )
+
+
+# --- ask-conversations:對話、接續提問、改寫 ---
+
+
+@pytest.fixture(autouse=True)
+async def _fresh_conversations() -> None:
+    from sqlalchemy import delete
+
+    from app.models import Conversation
+
+    async with async_session_factory() as db:
+        await db.execute(delete(Conversation))
+        await db.commit()
+
+
+def rewrite_or_answer(
+    world: World, rewrite_text: str, answer_text: str, *, answer_error: BaseException | None = None
+) -> None:
+    """依 system 區分改寫與回答的假傳輸層回應;改寫(1000 輸入 token)費用 0.0015。"""
+    from app.llm.transport import TransportUsage
+    from app.services.qa.rewrite import REWRITE_SYSTEM
+
+    def handler(call: dict[str, Any]) -> str:
+        if call["system"] == REWRITE_SYSTEM:
+            world.transport.usage = TransportUsage(1000, 0, 0)
+            return rewrite_text
+        if answer_error is not None:
+            raise answer_error
+        world.transport.usage = TransportUsage(*ANSWER_USAGE)
+        return answer_text
+
+    world.transport.generate_handler = handler
+
+
+async def ask_in(
+    world: World, question: str, conversation_id: int | None, category_ids: list[int] | None = None
+) -> httpx.Response:
+    return await world.client.post(
+        "/api/v1/ask/",
+        json={"question": question, "category_ids": category_ids, "conversation_id": conversation_id},
+    )
+
+
+async def table_counts() -> tuple[int, int, int]:
+    from sqlalchemy import func
+
+    from app.models import Conversation, ConversationTurn, TurnSource
+
+    async with async_session_factory() as db:
+        counts = [
+            (await db.execute(select(func.count()).select_from(model))).scalar_one()
+            for model in (Conversation, ConversationTurn, TurnSource)
+        ]
+    return counts[0], counts[1], counts[2]
+
+
+async def test_ask_without_conversation_id_creates_one_that_reads_back_identically(world: World) -> None:
+    world.transport.text = answer_with("預算審查[S1]")
+    body = (await world.ask("預算審查何時舉行")).json()
+    assert isinstance(body["conversation_id"], int)
+    conversation = (await world.client.get(f"/api/v1/conversations/{body['conversation_id']}")).json()
+    assert conversation["title"] == "預算審查何時舉行"
+    assert len(conversation["turns"]) == 1
+    stored = conversation["turns"][0]
+    assert stored == body["turn"]
+    assert stored["seq"] == 1 and stored["standalone_question"] is None and stored["rewrite_fallback"] is False
+    assert stored["answer"] == body["answer"] and stored["cost_usd"] == body["cost_usd"]
+    assert [s["code"] for s in stored["sources"]] == [s["code"] for s in body["sources"]]
+    assert all(s["available"] for s in stored["sources"])
+    assert stored["category_ids"] is None and stored["category_names"] is None
+
+
+async def test_follow_up_rewrites_with_history_and_answers_without_it(world: World) -> None:
+    world.transport.text = answer_with("第一輪獨有的回答甲乙丙[S1]")
+    first = (await world.ask("預算審查何時舉行")).json()
+    other = (await world.ask("無關的另一段對話")).json()  # 讓第一段之後不在最上方
+    rewrite_or_answer(world, json.dumps({"standalone_question": "預算審查是誰提的"}), answer_with("他提的[S1]"))
+    second = await ask_in(world, "那是誰提的", first["conversation_id"])
+    assert second.status_code == 200
+    rewrite_call, answer_call = world.transport.generate_calls[-2:]
+    assert "預算審查何時舉行" in rewrite_call["prompt"] and "第一輪獨有的回答甲乙丙" in rewrite_call["prompt"]
+    assert "[S1]" not in rewrite_call["prompt"]
+    assert "預算審查是誰提的" in answer_call["prompt"]
+    assert "預算審查何時舉行" not in answer_call["prompt"] and "第一輪獨有的回答甲乙丙" not in answer_call["prompt"]
+    turn = second.json()["turn"]
+    assert (turn["seq"], turn["question"], turn["standalone_question"]) == (2, "那是誰提的", "預算審查是誰提的")
+    assert second.json()["conversation_id"] == first["conversation_id"]
+    listing = (await world.client.get("/api/v1/conversations/")).json()
+    assert listing[0]["id"] == first["conversation_id"] and listing[0]["turn_count"] == 2
+    assert listing[1]["id"] == other["conversation_id"]
+
+
+async def test_a_bad_rewrite_falls_back_to_the_original_question(world: World) -> None:
+    world.transport.text = answer_with("預算審查[S1]")
+    cid = (await world.ask("預算審查何時舉行")).json()["conversation_id"]
+    rewrite_or_answer(world, "{}", answer_with("好[S1]"))
+    response = await ask_in(world, "那是誰提的", cid)
+    assert response.status_code == 200
+    turn = response.json()["turn"]
+    assert turn["rewrite_fallback"] is True and turn["standalone_question"] is None
+    assert "那是誰提的" in world.transport.generate_calls[-1]["prompt"]
+
+
+async def conversation_snapshot() -> list[dict[str, Any]]:
+    """所有對話(標題、建立與更新時間)與每一輪的完整內容,用來比對「沒有被新增或修改」。"""
+    from app.models import Conversation, ConversationTurn
+
+    async with async_session_factory() as db:
+        conversations = list((await db.execute(select(Conversation).order_by(Conversation.id))).scalars())
+        turns = list(
+            (await db.execute(select(ConversationTurn).order_by(ConversationTurn.id))).scalars()
+        )
+        return [
+            {"title": c.title, "created_at": c.created_at, "updated_at": c.updated_at} for c in conversations
+        ] + [
+            {col.name: getattr(t, col.name) for col in ConversationTurn.__table__.columns} for t in turns
+        ]
+
+
+@pytest.mark.parametrize("continuing", [False, True])
+async def test_a_failed_answer_saves_nothing(world: World, continuing: bool) -> None:
+    cid = None
+    if continuing:
+        world.transport.text = answer_with("預算審查[S1]")
+        cid = (await world.ask("預算審查何時舉行")).json()["conversation_id"]
+        renamed = await world.client.patch(f"/api/v1/conversations/{cid}", json={"title": "自訂標題"})
+        assert renamed.status_code == 200
+    before = await table_counts()
+    snapshot = await conversation_snapshot()
+    rewrite_or_answer(
+        world, json.dumps({"standalone_question": "預算審查是誰提的"}), "", answer_error=FakeApiError(503)
+    )
+    response = await ask_in(world, "預算審查是誰提的", cid)
+    assert response.status_code == 503
+    assert await table_counts() == before
+    # 規格是 MUST NOT 新增或修改:標題、updated_at、既有輪次的每個欄位都不變
+    assert await conversation_snapshot() == snapshot
+
+
+async def test_blocked_and_not_found_answers_are_saved_and_read_back(world: World) -> None:
+    world.transport.text = answer_with("週三審查[S4]")  # 代號超出依據帳 → blocked
+    blocked = (await world.ask("預算審查")).json()
+    assert blocked["status"] == "blocked"
+    world.transport.text = answer_with("瞎掰[S9]", found=False)
+    missing = (await world.ask("預算審查")).json()
+    assert missing["status"] == "not_found"
+    for body in (blocked, missing):
+        stored = (await world.client.get(f"/api/v1/conversations/{body['conversation_id']}")).json()
+        assert len(stored["turns"]) == 1
+        turn = stored["turns"][0]
+        assert turn == body["turn"]
+        assert turn["status"] == body["status"] and turn["answer"] is None and turn["sources"] == []
+        assert turn["cost_usd"] == pytest.approx(body["cost_usd"])
+    assert "S4" in blocked["turn"]["reason"] and blocked["turn"]["reason"] == blocked["reason"]
+    assert missing["turn"]["reason"] == missing["reason"]
+
+
+async def test_a_network_failure_while_rewriting_saves_nothing_and_reports_the_reason(world: World) -> None:
+    from app.services.qa.rewrite import REWRITE_SYSTEM
+
+    world.transport.text = answer_with("預算審查[S1]")
+    cid = (await world.ask("預算審查何時舉行")).json()["conversation_id"]
+    before = await table_counts()
+    snapshot = await conversation_snapshot()
+    calls_before = len(world.transport.generate_calls)
+
+    def handler(call: dict[str, Any]) -> str:
+        if call["system"] == REWRITE_SYSTEM:
+            raise httpx.ConnectError("x")
+        return answer_with("不應被呼叫[S1]")
+
+    world.transport.generate_handler = handler
+    response = await ask_in(world, "那是誰提的", cid)
+    assert response.status_code == 503 and "連不上" in response.json()["detail"]
+    assert len(world.transport.generate_calls) == calls_before + 1  # 只有改寫那一次,沒有往下生成回答
+    assert await table_counts() == before
+    assert await conversation_snapshot() == snapshot
+
+
+async def test_the_rewrite_prompt_carries_only_the_last_three_turns(world: World) -> None:
+    world.transport.text = answer_with("回答一[S1]")
+    cid = (await world.ask("第一輪問題甲")).json()["conversation_id"]
+    for label in ("改寫二", "改寫三", "改寫四"):
+        rewrite_or_answer(world, json.dumps({"standalone_question": label}), answer_with("好[S1]"))
+        assert (await ask_in(world, f"原問題{label}", cid)).status_code == 200
+    rewrite_or_answer(world, json.dumps({"standalone_question": "改寫五"}), answer_with("好[S1]"))
+    assert (await ask_in(world, "原問題五", cid)).status_code == 200
+    rewrite_prompt = world.transport.generate_calls[-2]["prompt"]
+    assert all(label in rewrite_prompt for label in ("改寫二", "改寫三", "改寫四"))
+    assert "第一輪問題甲" not in rewrite_prompt and "回答一" not in rewrite_prompt
+
+
+async def test_unknown_conversation_is_404_and_calls_no_gemini(world: World) -> None:
+    usage_before = len(await usage_rows())
+    response = await ask_in(world, "預算審查", 999999)
+    assert response.status_code == 404 and response.json()["detail"] == "找不到這段對話"
+    assert world.transport.generate_calls == [] and world.transport.embed_calls == []
+    assert len(await usage_rows()) == usage_before
+
+
+async def test_each_turn_keeps_its_own_scope_and_retrieves_only_inside_it(world: World) -> None:
+    world.transport.text = answer_with("預算審查[S1]")
+    meeting, lecture = world.categories["會議"], world.categories["講座"]
+    cid = (await world.ask("預算審查", [meeting])).json()["conversation_id"]
+    rewrite_or_answer(world, json.dumps({"standalone_question": "預算審查"}), answer_with("週五[S1]"))
+    await ask_in(world, "那講座呢", cid, [lecture])
+    prompt = world.transport.generate_calls[-1]["prompt"]
+    assert "週五" in prompt and "週三" not in prompt and "天氣" not in prompt
+    turns = (await world.client.get(f"/api/v1/conversations/{cid}")).json()["turns"]
+    assert [(t["category_ids"], t["category_names"]) for t in turns] == [
+        ([meeting], ["會議"]),
+        ([lecture], ["講座"]),
+    ]
+
+
+async def test_cost_sums_rewrite_embedding_and_answer(world: World) -> None:
+    world.transport.text = answer_with("預算審查[S1]")
+    cid = (await world.ask("預算審查何時舉行")).json()["conversation_id"]
+    world.transport.embed_input_tokens = 500  # 嵌入 500×0.20/1e6 = 0.0001
+    rewrite_or_answer(world, json.dumps({"standalone_question": "預算審查是誰提的"}), answer_with("好[S1]"))
+    body = (await ask_in(world, "那是誰提的", cid)).json()
+    assert body["cost_usd"] == pytest.approx(0.0015 + 0.0001 + 0.006)  # 改寫 1000×1.50/1e6
+    assert body["turn"]["cost_usd"] == pytest.approx(body["cost_usd"])
+
+
+async def test_deleting_a_cited_item_makes_only_its_source_unavailable(world: World) -> None:
+    world.transport.text = answer_with("[S1][S2][S3]")
+    body = (await world.ask("預算審查")).json()
+    assert len(body["sources"]) == 3
+    assert (await world.client.delete(f"/api/v1/items/{world.ids['週會']}")).status_code == 204
+    stored = (await world.client.get(f"/api/v1/conversations/{body['conversation_id']}")).json()
+    sources = stored["turns"][0]["sources"]
+    gone = [s for s in sources if not s["available"]]
+    assert len(gone) == 1 and gone[0]["item_id"] is None and gone[0]["title"] == "週會"
+    assert all(s["available"] and s["item_id"] is not None for s in sources if s is not gone[0])
+
+
+async def test_sources_survive_an_index_rebuild_unchanged(world: World) -> None:
+    from app.models import Segment
+
+    world.transport.text = answer_with("[S1][S2][S3]")
+    body = (await world.ask("預算審查")).json()
+    cid = body["conversation_id"]
+    before = (await world.client.get(f"/api/v1/conversations/{cid}")).json()["turns"][0]["sources"]
+    async with async_session_factory() as db:  # 模擬重算:段落全部刪掉重建,id 全換
+        old = list((await db.execute(select(Segment))).scalars())
+        old_ids = {s.id for s in old}
+        columns = [c.name for c in Segment.__table__.columns]
+        copies = [{**{c: getattr(s, c) for c in columns}, "id": s.id + 1000} for s in old]
+        for s in old:
+            await db.delete(s)
+        await db.flush()
+        db.add_all([Segment(**row) for row in copies])
+        await db.commit()
+    assert {row["id"] for row in copies} and not ({row["id"] for row in copies} & old_ids)
+    after = (await world.client.get(f"/api/v1/conversations/{cid}")).json()["turns"][0]["sources"]
+    assert after == before
+    meeting = next(s for s in after if s["title"] == "週會")
+    assert (meeting["start_ms"], meeting["end_ms"], meeting["timed"]) == (75500, 80000, True)

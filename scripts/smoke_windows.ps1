@@ -28,6 +28,12 @@
                  reads the document back: every line is on page 1 and the lines joined (whitespace removed) MUST
                  equal the expected text, spelled out as code points to stay ASCII. That PDF needs the pdfminer CMap
                  data files, so this is the create-and-read-back proof for the whole PDF path in the bundle.
+                 Then it checks the conversation and speech routes (migration 0004 and the router wiring). The smoke
+                 has no Gemini key, and a conversation can only be created by a successful answer, so "create and
+                 read back" is NOT possible here (the real-key run is a manual step of the verifier). What it does
+                 prove: GET /conversations/ answers 200 with an array and GET /conversations/999999 answers 404 (both
+                 are 500 when migration 0004 did not run); POST /speech/transcribe with a 44-byte WAV header answers
+                 409 (no key, so no outgoing call), and with text/plain answers 415 (route present, raw body read).
   Stage All    : Version, then Server (default).
 
   Exit codes (the message always starts with a tag that names the failing part):
@@ -36,8 +42,8 @@
     10  [SMOKE-VERSION]  --health-check exited with a non-zero code
     11  [SMOKE-VERSION]  version mismatch (health-check output or health endpoint)
     12  [SMOKE-START]    the server exited early or never became healthy
-    13  [SMOKE-DATA]     creating a category, reading it back, its folder, the settings write-and-read-back, or the
-                        document or PDF scan/import/read-back failed
+    13  [SMOKE-DATA]     creating a category, reading it back, its folder, the settings write-and-read-back, the
+                        document or PDF scan/import/read-back, or the conversation and speech route checks failed
     14  [SMOKE-SELFTEST] --self-test exited with a non-zero code or did not print "self-test ok"
     20  [SMOKE-ERROR]    unexpected error in this script
 
@@ -97,6 +103,27 @@ function New-SmokeError([int]$Code, [string]$Message) {
     $ex = New-Object System.Exception($Message)
     $ex.Data["ExitCode"] = $Code
     return $ex
+}
+
+function Invoke-SmokeHttp([string]$Uri, [string]$Method, [string]$ContentType, [byte[]]$Bytes) {
+    # Returns @{ Status = <int>; Body = <UTF-8 text> } for ANY status code (Invoke-WebRequest throws on non-2xx).
+    $params = @{ UseBasicParsing = $true; Uri = $Uri; Method = $Method; TimeoutSec = 20 }
+    if ($null -ne $Bytes) { $params["Body"] = $Bytes; $params["ContentType"] = $ContentType }
+    try {
+        $response = Invoke-WebRequest @params
+        return @{ Status = [int]$response.StatusCode; Body = [System.Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray()) }
+    } catch {
+        $failed = $_.Exception.Response
+        if ($null -eq $failed) { throw }
+        $text = ""
+        try {
+            $reader = New-Object System.IO.StreamReader($failed.GetResponseStream(), [System.Text.Encoding]::UTF8)
+            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        } catch { $text = "" }
+        # Windows PowerShell 5.1 may already have consumed the stream; its copy is in ErrorDetails.
+        if ($text -eq "" -and $null -ne $_.ErrorDetails) { $text = [string]$_.ErrorDetails.Message }
+        return @{ Status = [int]$failed.StatusCode; Body = $text }
+    }
 }
 
 function Get-FreePort {
@@ -291,6 +318,44 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
             throw (New-SmokeError 13 ("[SMOKE-DATA] the PDF read-back does not match: " + $pdfLines.Count + " lines, " + $pdfText.Length + " chars (expected " + $pdfExpected.Length + "), pages other than 1: " + $pdfPages.Count + " (are the pdfminer CMap data files in this bundle?)"))
         }
         Write-Host "[SMOKE-DATA] ok: PDF with a predefined CMap imported and read back"
+
+        # Migration 0004 (conversations) and the speech route. No Gemini key here, so no conversation can be created:
+        # these checks prove the tables exist (a missing table is a 500) and the routes are wired, not the write path.
+        $convBase = $base + $ApiBase + "/conversations/"
+        try {
+            $convList = Invoke-SmokeHttp $convBase "Get" "" $null
+            $convMissing = Invoke-SmokeHttp ($base + $ApiBase + "/conversations/999999") "Get" "" $null
+        } catch {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the conversation requests failed: " + $_.Exception.Message))
+        }
+        if ($convList.Status -ne 200 -or ($convList.Body.Trim() -notmatch "^\[.*\]$")) {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] GET /conversations/ answered " + $convList.Status + " (expected 200 with an array); did migration 0004 run in this bundle? Body: " + $convList.Body))
+        }
+        Write-Host "[SMOKE-DATA] ok: GET /conversations/ answers 200 with an array"
+        if ($convMissing.Status -ne 404) {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] GET /conversations/999999 answered " + $convMissing.Status + " (expected 404); did migration 0004 run in this bundle? Body: " + $convMissing.Body))
+        }
+        Write-Host "[SMOKE-DATA] ok: GET /conversations/999999 answers 404"
+
+        $transcribeUrl = $base + $ApiBase + "/speech/transcribe"
+        [byte[]]$wavHeader = [System.Text.Encoding]::ASCII.GetBytes("RIFF") + [byte[]](36, 0, 0, 0) + [System.Text.Encoding]::ASCII.GetBytes("WAVEfmt ") + [byte[]](16, 0, 0, 0, 1, 0, 1, 0, 128, 62, 0, 0, 0, 125, 0, 0, 2, 0, 16, 0) + [System.Text.Encoding]::ASCII.GetBytes("data") + [byte[]](0, 0, 0, 0)
+        if ($wavHeader.Length -ne 44) {
+            throw (New-SmokeError 20 ("[SMOKE-ERROR] the smoke WAV header has " + $wavHeader.Length + " bytes, expected 44"))
+        }
+        try {
+            $speechNoKey = Invoke-SmokeHttp $transcribeUrl "Post" "audio/wav" $wavHeader
+            $speechBadType = Invoke-SmokeHttp $transcribeUrl "Post" "text/plain" $wavHeader
+        } catch {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the speech requests failed: " + $_.Exception.Message))
+        }
+        if ($speechNoKey.Status -ne 409 -or $speechNoKey.Body -notmatch "Gemini") {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] POST /speech/transcribe (audio/wav, no key) answered " + $speechNoKey.Status + " (expected 409 with the no-key reason). Body: " + $speechNoKey.Body))
+        }
+        Write-Host "[SMOKE-DATA] ok: POST /speech/transcribe with a WAV header answers 409 (no key)"
+        if ($speechBadType.Status -ne 415) {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] POST /speech/transcribe (text/plain) answered " + $speechBadType.Status + " (expected 415). Body: " + $speechBadType.Body))
+        }
+        Write-Host "[SMOKE-DATA] ok: POST /speech/transcribe with text/plain answers 415"
     }
     finally {
         if ($null -ne $process -and -not $process.HasExited) {

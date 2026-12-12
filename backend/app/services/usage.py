@@ -10,6 +10,8 @@ from app.models import LlmUsage
 PURPOSE_ANSWER = "answer"
 PURPOSE_QUERY_EMBEDDING = "query_embedding"
 PURPOSE_INDEX_EMBEDDING = "index_embedding"
+PURPOSE_QUERY_REWRITE = "query_rewrite"
+PURPOSE_TRANSCRIPTION = "transcription"
 
 
 @dataclass(frozen=True)

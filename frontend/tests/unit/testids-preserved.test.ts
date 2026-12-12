@@ -72,13 +72,8 @@ const cases: Record<string, string[]> = {
   ],
   'views/AskView.vue': [
     ...ids([
-      'blocked',
-      'cost',
-      'cost-toggle',
       'error',
-      'excluded',
       'need-category',
-      'not-found',
       'question',
       'scope-all',
       'scope-some',
@@ -86,6 +81,8 @@ const cases: Record<string, string[]> = {
     ]),
     ':data-testid="`scope-category-${category.id}`"',
   ],
+  // ask-conversations D11:這五個從 AskView 搬到每一輪的元件
+  'components/ConversationTurn.vue': ids(['blocked', 'cost', 'cost-toggle', 'excluded', 'not-found']),
   'views/SettingsView.vue': [
     ...ids([
       'embedding-model',

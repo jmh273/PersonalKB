@@ -163,3 +163,83 @@ class LlmUsage(Base):
     ok: Mapped[bool] = mapped_column(Boolean)
     error_code: Mapped[str | None] = mapped_column(String(30), nullable=True)
     estimated: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class Conversation(Base):
+    """問答的一段對話。時間由服務層以 UTC(不帶時區)寫入,API 輸出時再補上時區。"""
+
+    __tablename__ = "conversations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+    updated_at: Mapped[datetime] = mapped_column(DateTime)
+
+    turns: Mapped[list["ConversationTurn"]] = relationship(
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="ConversationTurn.seq",
+    )
+
+
+class ConversationTurn(Base):
+    """對話的一輪(問題、改寫、回答、範圍快照、費用)。category_ids/category_names 是 JSON 文字,NULL = 全部。"""
+
+    __tablename__ = "conversation_turns"
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "seq", name="uq_turns_conversation_seq"),
+        CheckConstraint("status IN ('answered', 'not_found', 'blocked')", name="ck_turns_status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"))
+    seq: Mapped[int] = mapped_column(Integer)
+    question: Mapped[str] = mapped_column(Text)
+    standalone_question: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rewrite_fallback: Mapped[bool] = mapped_column(Boolean, default=False)
+    category_ids: Mapped[str | None] = mapped_column(Text, nullable=True)
+    category_names: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(20))
+    answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    excluded_items: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+
+    conversation: Mapped[Conversation] = relationship(back_populates="turns")
+    sources: Mapped[list["TurnSource"]] = relationship(
+        back_populates="turn",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="TurnSource.position",
+    )
+
+
+class TurnSource(Base):
+    """一輪的出處快照:標題與位置、摘錄都是當時的值;item_id 在項目被刪時由資料庫設為 NULL。"""
+
+    __tablename__ = "turn_sources"
+    __table_args__ = (UniqueConstraint("turn_id", "code", name="uq_turn_sources_turn_code"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    turn_id: Mapped[int] = mapped_column(ForeignKey("conversation_turns.id", ondelete="CASCADE"))
+    position: Mapped[int] = mapped_column(Integer)
+    code: Mapped[int] = mapped_column(Integer)
+    item_id: Mapped[int | None] = mapped_column(
+        ForeignKey("items.id", ondelete="SET NULL"), nullable=True
+    )
+    title: Mapped[str] = mapped_column(String(200))
+    category_name: Mapped[str] = mapped_column(String(100))
+    kind: Mapped[str] = mapped_column(String(20))
+    doc_type: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    timed: Mapped[bool] = mapped_column(Boolean)
+    start_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    end_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    heading_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    line_from: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    line_to: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    excerpt: Mapped[str] = mapped_column(Text)
+
+    turn: Mapped[ConversationTurn] = relationship(back_populates="sources")

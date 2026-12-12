@@ -4,10 +4,13 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from app.schemas.conversations import TurnRead
+
 
 class AskRequest(BaseModel):
     question: str
     category_ids: list[int] | None = None
+    conversation_id: int | None = None
 
 
 class SourceRead(BaseModel):
@@ -35,3 +38,5 @@ class AskResult(BaseModel):
     sources: list[SourceRead]
     excluded_items: int
     cost_usd: float | None
+    conversation_id: int
+    turn: TurnRead

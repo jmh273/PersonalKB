@@ -206,6 +206,23 @@ describe('SettingsView 用量', () => {
     )
   })
 
+  it('新用途顯示中文名稱;語音轉寫費用為 —', async () => {
+    const w = await mountView({
+      usage: usage({
+        by_purpose: [
+          group({ key: 'query_rewrite', cost_usd: 0.001 }),
+          group({ key: 'transcription', cost_usd: null, unknown_cost_calls: 1 }),
+        ],
+        total: group({ cost_usd: null, unknown_cost_calls: 1 }),
+      }),
+    })
+    const rewrite = w.get('[data-testid="usage-purpose-query_rewrite"]')
+    expect(rewrite.text()).toContain('問題改寫')
+    const transcription = w.get('[data-testid="usage-purpose-transcription"]')
+    expect(transcription.text()).toContain('語音轉寫')
+    expect(transcription.get('[data-testid="usage-cost"]').text()).toMatch(/^—/)
+  })
+
   it('沒有任何呼叫 → 不顯示用量區塊', async () => {
     const w = await mountView()
     expect(w.find('[data-testid="usage"]').exists()).toBe(false)

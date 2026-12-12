@@ -46,6 +46,18 @@ class Transport(Protocol):
         json_schema: dict[str, Any] | None,
     ) -> TransportGenerate: ...
 
+    async def transcribe(
+        self,
+        *,
+        api_key: str,
+        model: str,
+        system: str,
+        prompt: str,
+        audio: bytes,
+        mime_type: str,
+        json_schema: dict[str, Any] | None,
+    ) -> TransportGenerate: ...
+
     async def embed(
         self, *, api_key: str, model: str, texts: list[str], dims: int
     ) -> TransportEmbed: ...
@@ -97,14 +109,29 @@ class GeminiTransport:
         response = await self._client(api_key).aio.models.generate_content(
             model=model, contents=[prompt], config=config
         )
-        meta = response.usage_metadata
-        usage = TransportUsage(
-            input_tokens=_int(meta.prompt_token_count) if meta else 0,
-            output_tokens=_int(meta.candidates_token_count) if meta else 0,
-            # 🔴 思考 token 不含在 candidates_token_count 裡,但官方按輸出單價計費。
-            thinking_tokens=_int(meta.thoughts_token_count) if meta else 0,
+        return _generate_result(response)
+
+    async def transcribe(
+        self,
+        *,
+        api_key: str,
+        model: str,
+        system: str,
+        prompt: str,
+        audio: bytes,
+        mime_type: str,
+        json_schema: dict[str, Any] | None,
+    ) -> TransportGenerate:
+        config = types.GenerateContentConfig(
+            system_instruction=system or None,
+            response_mime_type="application/json" if json_schema is not None else None,
+            response_json_schema=json_schema,
         )
-        return TransportGenerate(text=response.text, usage=usage)
+        contents = [prompt, types.Part.from_bytes(data=audio, mime_type=mime_type)]
+        response = await self._client(api_key).aio.models.generate_content(
+            model=model, contents=contents, config=config
+        )
+        return _generate_result(response)
 
     async def embed(
         self, *, api_key: str, model: str, texts: list[str], dims: int
@@ -123,6 +150,17 @@ class GeminiTransport:
             model=model, contents=list(texts)
         )
         return _int(response.total_tokens)
+
+
+def _generate_result(response: types.GenerateContentResponse) -> TransportGenerate:
+    meta = response.usage_metadata
+    usage = TransportUsage(
+        input_tokens=_int(meta.prompt_token_count) if meta else 0,
+        output_tokens=_int(meta.candidates_token_count) if meta else 0,
+        # 🔴 思考 token 不含在 candidates_token_count 裡,但官方按輸出單價計費。
+        thinking_tokens=_int(meta.thoughts_token_count) if meta else 0,
+    )
+    return TransportGenerate(text=response.text, usage=usage)
 
 
 def _embed_input_tokens(response: types.EmbedContentResponse) -> int | None:
