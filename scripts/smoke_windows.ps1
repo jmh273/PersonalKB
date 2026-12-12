@@ -7,7 +7,7 @@
   page, so any non-ASCII byte here can break parsing. The explanation lives in the windows-release skill.
 
   Stage Version: run "<exe> --self-test" first (numpy float16 round trip, DPAPI round trip, Gemini SDK import,
-                 PDF text extraction from a built-in Chinese PDF, python-docx write-and-read-back which proves lxml
+                 PDF text extraction with pdfminer from a built-in Chinese PDF that needs the CMap data files, python-docx write-and-read-back which proves lxml
                  and the default.docx template; it needs no network and touches no data), then "<exe> --health-check" and compare its output
                  with "<slug> <ExpectedVersion>". Native libraries that fail to load only in a frozen bundle are
                  invisible to source mode and unit tests, so this runs on the built executable.
@@ -21,8 +21,13 @@
                  (the settings table) ran in the bundle.
                  Finally it imports a document: it writes an ASCII "smoke-doc.txt" (alpha line, blank line, beta line)
                  into a folder of the throw-away data directory, scans it, imports it into the smoke category and
-                 reads the document back (3 lines, the first one "alpha line"). That proves pypdf, python-docx and
+                 reads the document back (3 lines, the first one "alpha line"). That proves python-docx and
                  the document routes are present in the bundle and the document path works end to end.
+                 Then it imports the same built-in Chinese PDF as the self-test (embedded below as base64): it writes
+                 "smoke-cmap.pdf" into another folder of the throw-away data directory, scans and imports it, and
+                 reads the document back: every line is on page 1 and the lines joined (whitespace removed) MUST
+                 equal the expected text, spelled out as code points to stay ASCII. That PDF needs the pdfminer CMap
+                 data files, so this is the create-and-read-back proof for the whole PDF path in the bundle.
   Stage All    : Version, then Server (default).
 
   Exit codes (the message always starts with a tag that names the failing part):
@@ -32,7 +37,7 @@
     11  [SMOKE-VERSION]  version mismatch (health-check output or health endpoint)
     12  [SMOKE-START]    the server exited early or never became healthy
     13  [SMOKE-DATA]     creating a category, reading it back, its folder, the settings write-and-read-back, or the
-                        document scan/import/read-back failed
+                        document or PDF scan/import/read-back failed
     14  [SMOKE-SELFTEST] --self-test exited with a non-zero code or did not print "self-test ok"
     20  [SMOKE-ERROR]    unexpected error in this script
 
@@ -59,6 +64,34 @@ $ErrorActionPreference = "Stop"
 $AppSlug = 'personalkb'
 $EnvPrefix = 'PKB_'
 $ApiBase = "/api/v1"
+
+# The built-in Chinese PDF of the self-test (backend/app/services/documents/selftest_pdf.py: SELFTEST_PDF), as base64.
+# tests/unit/test_smoke_pdf_payload.py keeps it identical to the constant. Do not edit by hand.
+# BEGIN SMOKE PDF
+$SmokePdfBase64 = @'
+JVBERi0xLjQKJeLjz9MKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4K
+ZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFs2IDAgUl0gL0NvdW50IDEgPj4K
+ZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUwIC9CYXNlRm9udCAv
+Rml4dHVyZU1pbmcgL0VuY29kaW5nIC9VbmlDTlMtVUNTMi1IIC9EZXNjZW5kYW50Rm9udHMgWzQg
+MCBSXSA+PgplbmRvYmoKNCAwIG9iago8PCAvVHlwZSAvRm9udCAvU3VidHlwZSAvQ0lERm9udFR5
+cGUwIC9CYXNlRm9udCAvRml4dHVyZU1pbmcgL0NJRFN5c3RlbUluZm8gPDwgL1JlZ2lzdHJ5IChB
+ZG9iZSkgL09yZGVyaW5nIChDTlMxKSAvU3VwcGxlbWVudCAwID4+IC9Gb250RGVzY3JpcHRvciA1
+IDAgUiAvRFcgMTAwMCA+PgplbmRvYmoKNSAwIG9iago8PCAvVHlwZSAvRm9udERlc2NyaXB0b3Ig
+L0ZvbnROYW1lIC9GaXh0dXJlTWluZyAvRmxhZ3MgNiAvRm9udEJCb3ggWzAgLTIwMCAxMDAwIDkw
+MF0gL0l0YWxpY0FuZ2xlIDAgL0FzY2VudCA5MDAgL0Rlc2NlbnQgLTIwMCAvQ2FwSGVpZ2h0IDcw
+MCAvU3RlbVYgODAgPj4KZW5kb2JqCjYgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAg
+UiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvUmVzb3VyY2VzIDw8IC9Gb250IDw8IC9GMSAzIDAg
+UiA+PiA+PiAvQ29udGVudHMgNyAwIFIgPj4KZW5kb2JqCjcgMCBvYmoKPDwgL0xlbmd0aCA4MyA+
+PgpzdHJlYW0KQlQgL0YxIDEyIFRmIDcyIDcwMCBUZCA8OTgxMDdCOTc1QkU5NjdFNTY3MDM4Qjcw
+N0QwMDkzMDQ1NzI4OTAzMTRFMDk4MjA5ODg0Qz4gVGogRVQKZW5kc3RyZWFtCmVuZG9iagp4cmVm
+CjAgOAowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMTUgMDAwMDAgbiAKMDAwMDAwMDA2NCAw
+MDAwMCBuIAowMDAwMDAwMTIxIDAwMDAwIG4gCjAwMDAwMDAyNDMgMDAwMDAgbiAKMDAwMDAwMDQy
+MyAwMDAwMCBuIAowMDAwMDAwNTkyIDAwMDAwIG4gCjAwMDAwMDA3MTggMDAwMDAgbiAKdHJhaWxl
+cgo8PCAvU2l6ZSA4IC9Sb290IDEgMCBSID4+CnN0YXJ0eHJlZgo4NTEKJSVFT0YK
+'@
+# END SMOKE PDF
+# The text of that PDF as code points (U+9810 ... ), checked against the read-back lines.
+$SmokePdfCodePoints = @(0x9810, 0x7B97, 0x5BE9, 0x67E5, 0x6703, 0x8B70, 0x7D00, 0x9304, 0x5728, 0x9031, 0x4E09, 0x8209, 0x884C)
 
 function New-SmokeError([int]$Code, [string]$Message) {
     $ex = New-Object System.Exception($Message)
@@ -217,13 +250,47 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
             }
             $docRead = Invoke-RestMethod -Uri ($base + $ApiBase + "/items/" + $imported[0].item_id + "/document") -TimeoutSec 20
         } catch {
-            throw (New-SmokeError 13 ("[SMOKE-DATA] the document scan, import or read-back failed (are pypdf, python-docx and the document routes in this bundle?): " + $_.Exception.Message))
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the document scan, import or read-back failed (are python-docx and the document routes in this bundle?): " + $_.Exception.Message))
         }
         $docLines = @($docRead.lines)
         if ($docLines.Count -ne 3 -or $docLines[0].text -ne "alpha line") {
             throw (New-SmokeError 13 ("[SMOKE-DATA] the document read-back has " + $docLines.Count + " lines or a wrong first line"))
         }
         Write-Host "[SMOKE-DATA] ok: document imported and read back (3 lines)"
+
+        # PDF with a predefined CMap: the bytes come from the base64 block at the top, in another folder of the
+        # throw-away data directory. Without pdfminer's CMap data files in the bundle the text cannot be extracted.
+        $pdfDir = Join-Path $dataDir "smoke-pdfsrc"
+        New-Item -ItemType Directory -Force -Path $pdfDir | Out-Null
+        $pdfName = "smoke-cmap.pdf"
+        $pdfPath = Join-Path $pdfDir $pdfName
+        [System.IO.File]::WriteAllBytes($pdfPath, [Convert]::FromBase64String(($SmokePdfBase64 -replace "\s", "")))
+        $pdfExpected = -join ($SmokePdfCodePoints | ForEach-Object { [string][char][int]$_ })
+        try {
+            $pdfScan = Invoke-RestMethod -Uri ($base + $ApiBase + "/imports/documents/scan") -Method Post -ContentType "application/json" -Body (@{ path = $pdfPath } | ConvertTo-Json -Compress) -TimeoutSec 20
+            $pdfEntry = @($pdfScan.files | Where-Object { $_.name -eq $pdfName })
+            if ($pdfEntry.Count -ne 1 -or $pdfEntry[0].status -ne "new") {
+                throw "the scan did not list $pdfName as new"
+            }
+            $pdfImportBody = @{ source_dir = $pdfScan.source_dir; names = @($pdfName); category_id = $created.id } | ConvertTo-Json -Compress
+            $pdfImported = @(Invoke-RestMethod -Uri ($base + $ApiBase + "/imports/documents/") -Method Post -ContentType "application/json" -Body $pdfImportBody -TimeoutSec 30)
+            if ($pdfImported.Count -ne 1 -or $pdfImported[0].error -or $null -eq $pdfImported[0].item_id) {
+                throw ("the import failed: " + ($pdfImported | ConvertTo-Json -Compress))
+            }
+            # Windows PowerShell 5.1 decodes a JSON response without a charset as ISO-8859-1, which turns every CJK
+            # character into mojibake. Read the raw bytes and decode them as UTF-8 here.
+            $pdfResponse = Invoke-WebRequest -UseBasicParsing -Uri ($base + $ApiBase + "/items/" + $pdfImported[0].item_id + "/document") -TimeoutSec 20
+            $pdfRead = [System.Text.Encoding]::UTF8.GetString($pdfResponse.RawContentStream.ToArray()) | ConvertFrom-Json
+        } catch {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the PDF scan, import or read-back failed (are the pdfminer CMap data files in this bundle?): " + $_.Exception.Message))
+        }
+        $pdfLines = @($pdfRead.lines)
+        $pdfPages = @($pdfLines | ForEach-Object { $_.page } | Where-Object { $_ -ne 1 })
+        $pdfText = -join ($pdfLines | ForEach-Object { ([string]$_.text) -replace "\s", "" })
+        if ($pdfLines.Count -lt 1 -or $pdfPages.Count -ne 0 -or $pdfText -ne $pdfExpected) {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the PDF read-back does not match: " + $pdfLines.Count + " lines, " + $pdfText.Length + " chars (expected " + $pdfExpected.Length + "), pages other than 1: " + $pdfPages.Count + " (are the pdfminer CMap data files in this bundle?)"))
+        }
+        Write-Host "[SMOKE-DATA] ok: PDF with a predefined CMap imported and read back"
     }
     finally {
         if ($null -ne $process -and -not $process.HasExited) {

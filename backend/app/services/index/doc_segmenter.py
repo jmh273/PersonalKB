@@ -22,7 +22,10 @@ from app.services.documents.model import DocType, ExtractedDoc, Line
 from app.services.index.segmenter import SegmentDraft
 
 # 改規則或常數 MUST 加版本。
-PDF_SEGMENTER = "pdf/2"  # pdf/2:低於門檻的頁在抽取時整頁丟掉
+# pdf/2:低於門檻的頁在抽取時整頁丟掉。
+# pdf/3:抽取改 pdfminer.six(LAParams(all_texts=True))、相容表意字還原、亂碼頁丟掉;
+#        升級 pdfminer 或改 LAPARAMS、pdf_text 的門檻與白名單也 MUST 升版本(design D7、D9)。
+PDF_SEGMENTER = "pdf/3"
 DOCX_SEGMENTER = "docx/1"
 TEXT_SEGMENTER = "text/1"
 MARKDOWN_SEGMENTER = "markdown/1"

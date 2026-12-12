@@ -271,7 +271,7 @@ def self_test() -> int:
     """打包版自測:在建好的執行檔上跑,抓「原始碼模式與單元測試看不見」的原生庫缺陷。
 
     ① numpy float16 向量存取來回 ② Windows DPAPI 加解密來回 ③ Gemini SDK 可載入
-    ④ 內建中文 PDF 抽字(pypdf) ⑤ python-docx 寫入再讀回(證明 lxml 與範本 default.docx 在凍結後都在)。
+    ④ 內建中文 PDF 抽字(pdfminer,需要 CMap 資料檔) ⑤ python-docx 寫入再讀回(證明 lxml 與範本 default.docx 在凍結後都在)。
     不需要網路、不碰資料庫與知識庫。全過印 `self-test ok`、退出 0;任一失敗印原因、退出 1。
     """
     steps = (

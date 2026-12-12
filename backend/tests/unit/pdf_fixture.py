@@ -9,11 +9,15 @@
 - `cjk_predefined_pdf(text)`:Type0、預定義 CMap `UniCNS-UCS2-H`、沒有 `ToUnicode`(舊式 PDF 的形態)。
 - `blank_pdf(n)`:沒有內容串流的空白頁。
 - `encrypted_pdf()`:以 `pypdf.PdfWriter` 加使用者密碼 `pw`。
+- `cns1_identity_pdf(text)`:Type0、`Identity-H`、`CIDSystemInfo` 為 Adobe-CNS1、沒有 ToUnicode(design D8)。
+- `identity_no_tounicode_pdf(count)`:Identity-H、`CIDSystemInfo` 為 Adobe-Identity、沒有 ToUnicode(pdfminer 輸出 `(cid:N)`)。
+- `form_xobject_pdf(text)`:Helvetica,文字放在 Form XObject 裡,頁面內容只有 `/Fm1 Do`(design D2 的 `all_texts` 證據)。
+- `aes_encrypted_pdf(user_password, algorithm)`:以 `pypdf.PdfWriter.encrypt` 對 ascii_pdf 加密,owner 密碼 `owner`。
 """
 
 import io
 
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 
 ENCRYPT_PASSWORD = "pw"
 
@@ -160,6 +164,96 @@ def encrypted_pdf() -> bytes:
     writer = PdfWriter()
     writer.add_blank_page(width=612, height=792)
     writer.encrypt(user_password=ENCRYPT_PASSWORD)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+# Adobe-CNS1 的 cid:由夾具作者寫死的字面值表,只收測試用到的 13 個字。
+# 來源:pdfminer 套件內 `UniCNS-UCS2-H`(Unicode→CID)與 `to-unicode-Adobe-CNS1`(CID→Unicode)資料檔
+# (Adobe 公開對照表的複製;撰寫時兩表互相驗證過,每個 CID 反查都回到原字)。
+# 🔴 循環風險(design D8):表與被測的 pdfminer 同源,表若錯、兩邊一致錯,測試仍綠;
+# 補位是真實檔驗證(tasks 4.6)。
+_CNS1_CID = {
+    "預": 3947,
+    "算": 4177,
+    "審": 4402,
+    "查": 1887,
+    "會": 3638,
+    "議": 5700,
+    "紀": 1999,
+    "錄": 4989,
+    "在": 943,
+    "週": 3460,
+    "三": 615,
+    "舉": 5208,
+    "行": 1041,
+}
+
+
+def cns1_identity_pdf(text: str) -> bytes:
+    """Type0 + Identity-H、CIDSystemInfo 為 Adobe-CNS1、沒有 ToUnicode、字型不內嵌;字碼是 CNS1 的 CID。單頁。
+
+    模擬 design D8 推測的美編刊物字型:抽取器必須靠 CIDSystemInfo 查 CID→Unicode 對照表才抽得出字,
+    直接把字碼當 Unicode 的抽取器會得到亂碼。
+    """
+    hex_codes = "".join(f"{_CNS1_CID[char]:04X}" for char in text)
+    type0 = b"<< /Type /Font /Subtype /Type0 /BaseFont /FixtureMing /Encoding /Identity-H /DescendantFonts [4 0 R] >>"
+    descendant = (
+        b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /FixtureMing "
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (CNS1) /Supplement 0 >> "
+        b"/FontDescriptor 5 0 R /DW 1000 >>"
+    )
+    descriptor = (
+        b"<< /Type /FontDescriptor /FontName /FixtureMing /Flags 6 /FontBBox [0 -200 1000 900] "
+        b"/ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>"
+    )
+    content = f"BT /F1 12 Tf 72 700 Td <{hex_codes}> Tj ET".encode("ascii")
+    return _build([content], [type0, descendant, descriptor], font_ref=3)
+
+
+def identity_no_tounicode_pdf(count: int) -> bytes:
+    """Type0 + Identity-H、Adobe-Identity、沒有 ToUnicode;一頁 `count` 個字碼 1..count(抽取器輸出 `(cid:N)`)。"""
+    hex_codes = "".join(f"{cid:04X}" for cid in range(1, count + 1))
+    type0 = b"<< /Type /Font /Subtype /Type0 /BaseFont /FixtureSans /Encoding /Identity-H /DescendantFonts [4 0 R] >>"
+    descendant = (
+        b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /FixtureSans "
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
+        b"/FontDescriptor 5 0 R /DW 1000 >>"
+    )
+    descriptor = (
+        b"<< /Type /FontDescriptor /FontName /FixtureSans /Flags 4 /FontBBox [0 -200 1000 900] "
+        b"/ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>"
+    )
+    content = f"BT /F1 12 Tf 72 700 Td <{hex_codes}> Tj ET".encode("ascii")
+    return _build([content], [type0, descendant, descriptor], font_ref=3)
+
+
+def form_xobject_pdf(text: str) -> bytes:
+    """Helvetica 的文字放在 Form XObject 裡,頁面內容只有 `/Fm1 Do`。單頁。"""
+    form_content = f"BT /F1 12 Tf 72 700 Td ({_escape(text)}) Tj ET".encode("ascii")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [5 0 R] /Count 1 >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        (
+            b"<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 3 0 R >> >> /Length "
+            + str(len(form_content)).encode("ascii")
+            + b" >>\nstream\n"
+            + form_content
+            + b"\nendstream"
+        ),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Fm1 4 0 R >> >> /Contents 6 0 R >>",
+        _stream(b"/Fm1 Do"),
+    ]
+    return _assemble(objects)
+
+
+def aes_encrypted_pdf(user_password: str, algorithm: str) -> bytes:
+    """對 `ascii_pdf(["Budget review on Wednesday"])` 加密;algorithm 為 pypdf 的名稱(`AES-256`、`AES-128`…)。"""
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(ascii_pdf(["Budget review on Wednesday"]))))
+    writer.encrypt(user_password=user_password, owner_password="owner", algorithm=algorithm)
     buffer = io.BytesIO()
     writer.write(buffer)
     return buffer.getvalue()

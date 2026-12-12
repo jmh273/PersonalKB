@@ -264,7 +264,25 @@ def test_self_test_names_the_docx_step_when_reading_back_fails(
 
 def test_the_embedded_self_test_pdf_is_reproducible_from_the_fixture() -> None:
     from app.services.documents.selftest_pdf import SELFTEST_PDF, SELFTEST_TEXT
-    from tests.unit.pdf_fixture import cjk_identity_pdf
+    from tests.unit.pdf_fixture import cjk_predefined_pdf
 
-    assert SELFTEST_TEXT == "會議紀錄在週三審查預算"
-    assert SELFTEST_PDF == cjk_identity_pdf(SELFTEST_TEXT)
+    assert SELFTEST_TEXT == "預算審查會議紀錄在週三舉行"
+    assert SELFTEST_PDF == cjk_predefined_pdf("預算審查會議紀錄在週三舉行")
+
+
+def test_self_test_names_the_pdf_step_when_the_cmap_data_cannot_be_loaded(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """模擬打包版漏收 CMap 資料檔:載入丟錯 → 自測 ④ 失敗(快取清空,否則先前的測試已載入過)。"""
+    from pdfminer.cmapdb import CMapDB
+
+    def boom(cls: object, name: str) -> object:
+        raise FileNotFoundError(f"cmap data file missing: {name}")
+
+    monkeypatch.setattr(CMapDB, "_cmap_cache", {})
+    monkeypatch.setattr(CMapDB, "_umap_cache", {})
+    monkeypatch.setattr(CMapDB, "_load_data", classmethod(boom))
+    entry = _load_entrypoint()
+    assert entry.main(["--self-test"]) != 0
+    out = capsys.readouterr().out
+    assert "FAILED at PDF" in out and "self-test ok" not in out

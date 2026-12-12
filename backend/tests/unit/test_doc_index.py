@@ -13,11 +13,11 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from app.database import async_session_factory
-from app.models import ItemIndex, Segment
+from app.models import Item, ItemIndex, Segment
 from app.services.index import doc_segmenter, jobs, state
 from tests.fakes.fake_transport import FakeTransport, hash_vector
 from tests.unit.doc_helpers import ITEMS, STAMP_NS, import_doc, write_doc
-from tests.unit.pdf_fixture import ascii_pdf
+from tests.unit.pdf_fixture import ascii_pdf, cjk_identity_pages_pdf
 from tests.unit.vt_fixture import new_category
 
 KEY = "k" * 35 + "WXYZ"
@@ -72,7 +72,7 @@ async def test_three_page_pdf_gets_one_segment_per_page(
     segments = await _segments(item_id)
     assert [s.page for s in segments] == [1, 2, 3]
     assert all(s.heading_path is None and s.start_ms is None for s in segments)
-    assert (await _index_row(item_id)).segmenter == "pdf/2"
+    assert (await _index_row(item_id)).segmenter == "pdf/3"
     assert await _item_state(item_id) == "ready"
 
 
@@ -154,7 +154,7 @@ async def test_bumping_the_pdf_segmenter_version_makes_pdf_items_stale(
     category = await new_category(client, "di-版本")
     item_id = await _import_and_index(client, tmp_path, category, "講義.pdf", ascii_pdf(["Budget review on Wednesday"]))
     assert await _item_state(item_id) == "ready"
-    monkeypatch.setattr(doc_segmenter, "PDF_SEGMENTER", "pdf/3")
+    monkeypatch.setattr(doc_segmenter, "PDF_SEGMENTER", "pdf/4")
     assert await _item_state(item_id) == "stale"
 
 
@@ -170,3 +170,56 @@ async def test_an_index_row_written_by_the_old_pdf_segmenter_is_stale(
         row.segmenter = "pdf/1"
         await db.commit()
     assert await _item_state(item_id) == "stale"
+
+
+async def test_pdf_indexed_by_the_previous_extractor_is_stale_until_recomputed(
+    client: AsyncClient, tmp_path: Path, indexed: FakeTransport
+) -> None:
+    """升級後的既有 PDF(item_index.segmenter 仍是 pdf/2):過期、不參與檢索;重算後以新規則切段(design D7)。"""
+    category = await new_category(client, "di-升級")
+    pdf = ascii_pdf(["Budget review on Wednesday", "Second page long text", "Third page long text"])
+    pdf_id = await _import_and_index(client, tmp_path, category, "舊.pdf", pdf)
+    md_id = await _import_and_index(client, tmp_path, category, "新.md", "# 標題\n內文".encode())
+    async with async_session_factory() as db:
+        row = await db.get(ItemIndex, pdf_id)
+        assert row is not None
+        row.segmenter = "pdf/2"  # 模擬升級前索引的項目
+        await db.commit()
+    async with async_session_factory() as db:
+        analysis = await state.analyze(db, *jobs.queue_snapshot())
+    assert analysis.items[pdf_id].state == "stale" and analysis.items[pdf_id].usable is False
+    assert analysis.items[md_id].state == "ready"
+    estimate = await jobs.estimate()  # estimate 會先重切段,所以上面的 analyze MUST 在它之前
+    assert estimate.segments == 3  # 只含 PDF 的三段
+    jobs.rebuild()
+    await jobs.wait_idle()
+    assert (await _index_row(pdf_id)).segmenter == "pdf/3"
+    assert await _item_state(pdf_id) == "ready"
+    assert [s.page for s in await _segments(pdf_id)] == [1, 2, 3]
+
+
+async def test_recompute_fails_with_a_reason_when_the_new_rules_cannot_read_the_pdf_and_keeps_item_and_file(
+    client: AsyncClient, tmp_path: Path, kb_dir: Path, indexed: FakeTransport
+) -> None:
+    """kb-index「新規則下抽取失敗」:pdf/2 的既有項目,原檔現在整份抽出亂碼 → 重算後索引失敗並附原因,項目與原檔保留。"""
+    category = await new_category(client, "di-新規則失敗")
+    pdf_id = await _import_and_index(client, tmp_path, category, "舊.pdf", ascii_pdf(["Budget review on Wednesday"]))
+    stored = kb_dir / "di-新規則失敗" / "舊.pdf"
+    garbled = cjk_identity_pages_pdf(["कखगघङचछजझञटठडढण"] * 2)  # 新規則下整份無法辨識
+    stored.write_bytes(garbled)
+    async with async_session_factory() as db:
+        row = await db.get(ItemIndex, pdf_id)
+        assert row is not None
+        row.segmenter = "pdf/2"  # 模擬升級前索引的項目
+        await db.commit()
+    jobs.rebuild()
+    await jobs.wait_idle()
+    async with async_session_factory() as db:
+        analysis = await state.analyze(db, *jobs.queue_snapshot())
+        assert await db.get(Item, pdf_id) is not None  # 項目紀錄保留
+    info = analysis.items[pdf_id]
+    assert info.state == "failed"
+    assert info.reason is not None and "舊.pdf" in info.reason and "無法辨識" in info.reason
+    assert info.usable is False
+    assert (await _index_row(pdf_id)).error_code == "source_unreadable"
+    assert stored.read_bytes() == garbled  # 知識庫內原檔保留、沒被刪或改

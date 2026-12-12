@@ -9,8 +9,8 @@ dependencies = [
     "google-genai>=3.9.0",
     "httpx",
     "numpy>=2.4.6",
+    "pdfminer-six==20260107",  # 釘死:升級 MUST 同時升 doc_segmenter.PDF_SEGMENTER 與 extract_pdf.PDFMINER_VERSION
     "pydantic-settings",
-    "pypdf>=7.3.1",
     "python-docx>=1.2.0",
     "python-multipart",
     "sqlalchemy[asyncio]",
@@ -21,6 +21,7 @@ dependencies = [
 dev = [
     "mypy",
     "pyinstaller",
+    "pypdf>=7.3.1",
     "pytest",
     "pytest-asyncio",
     "pytest-cov",

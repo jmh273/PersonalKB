@@ -28,13 +28,13 @@ def _txt(texts: list[str]) -> ExtractedDoc:
 
 def test_segmenter_names_are_versioned_constants() -> None:
     assert (PDF_SEGMENTER, DOCX_SEGMENTER, TEXT_SEGMENTER, MARKDOWN_SEGMENTER) == (
-        "pdf/2",
+        "pdf/3",
         "docx/1",
         "text/1",
         "markdown/1",
     )
     assert [segmenter_name(t) for t in ("pdf", "docx", "txt", "md")] == [
-        "pdf/2",
+        "pdf/3",
         "docx/1",
         "text/1",
         "markdown/1",
@@ -136,5 +136,5 @@ def test_empty_document_has_no_segments() -> None:
     assert segment_document(ExtractedDoc("txt", []), 25) == []
 
 
-def test_pdf_segmenter_version_is_two_after_dropping_sparse_pages() -> None:
-    assert PDF_SEGMENTER == "pdf/2"
+def test_pdf_segmenter_version_is_three_after_the_pdfminer_switch() -> None:
+    assert PDF_SEGMENTER == "pdf/3"

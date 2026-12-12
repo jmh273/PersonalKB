@@ -19,7 +19,11 @@ analysis = Analysis(
     # python-docx 的 Document() 會讀套件內的 templates/default.docx(資料檔,靜態分析看不見)。
     # pyinstaller-hooks-contrib 的 hook-docx 也會收;這裡明寫,讓依賴不藏在別人的 hook 裡。
     # 守門:__main__.py --self-test 的 docx 項(在建好的執行檔上跑)。
-    + collect_data_files("docx"),
+    + collect_data_files("docx")
+    # pdfminer 的 CMap 資料檔(cmap/*.json.gz;預定義 CMap 與 CID→Unicode 對照要用,靜態分析看不見)。
+    # pyinstaller-hooks-contrib 已有 hook-pdfminer.py(collect_data_files("pdfminer")),這裡明寫,理由同 docx。
+    # 守門:__main__.py --self-test 的 PDF 項與 scripts/smoke_windows.ps1 Server 段的 PDF 匯入讀回。
+    + collect_data_files("pdfminer"),
     # collect_submodules("app") 是「結構性的網」,不是為了某一個模組:
     # PyInstaller 只做靜態分析,任何「執行期才決定模組名」的載入方式都看不見
     # (importlib.import_module("字串")、uvicorn.run("app.main:app") 的字串)。

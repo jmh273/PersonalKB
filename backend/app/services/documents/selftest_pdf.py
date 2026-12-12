@@ -1,67 +1,50 @@
-"""打包版自測用的中文 PDF 常數(design D13)。
+"""打包版自測用的中文 PDF 常數(design D11)。
 
-內容:`tests/unit/pdf_fixture.py` 的 `cjk_identity_pdf("會議紀錄在週三審查預算")`(Type0、Identity-H、
-ToUnicode CMap,字型不內嵌;Word「另存 PDF」類的常見形態)。以常數存放是因為 `tests/` 不進打包版。
-產生方式(在 `backend/`):
+內容:`tests/unit/pdf_fixture.py` 的 `cjk_predefined_pdf("預算審查會議紀錄在週三舉行")`
+(Type0、預定義 CMap `UniCNS-UCS2-H`、`CIDSystemInfo` 為 Adobe-CNS1、沒有 ToUnicode;舊式 PDF 的形態)。
+為什麼用預定義 CMap:pdfminer 要抽出這種 PDF 的字,必須載入 `UniCNS-UCS2-H` 與 `to-unicode-Adobe-CNS1`
+兩個 CMap 資料檔;打包版少收資料檔就抽不出(`(cid:N)` 或丟例外),自測 ④ 與冒煙的 PDF 讀回才會紅。
+以常數存放是因為 `tests/` 不進打包版。產生方式(在 `backend/`):
 
-    uv run python -c "from tests.unit.pdf_fixture import cjk_identity_pdf; print(cjk_identity_pdf('會議紀錄在週三審查預算'))"
+    uv run python -c "from tests.unit.pdf_fixture import cjk_predefined_pdf; print(cjk_predefined_pdf('預算審查會議紀錄在週三舉行'))"
 
-`tests/unit/test_entrypoint.py` 會以夾具重新產生位元組、與這個常數比對相等,證明來源可重現。
+`tests/unit/test_entrypoint.py` 會以夾具重新產生位元組、與這個常數比對相等,證明來源可重現;
+`scripts/smoke_windows.ps1` 內嵌同一份的 base64,由 `tests/unit/test_smoke_pdf_payload.py` 守同源。
 """
 
-SELFTEST_TEXT = "會議紀錄在週三審查預算"
+SELFTEST_TEXT = "預算審查會議紀錄在週三舉行"
 
 SELFTEST_PDF: bytes = (
-    b'%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Type '
-    b'/Catalog /Pages 2 0 R >>\nendobj\n'
-    b'2 0 obj\n<< /Type /Pages /Kids [7'
-    b' 0 R] /Count 1 >>\nendobj\n3 0 obj'
-    b'\n<< /Type /Font /Subtype /Type0 '
-    b'/BaseFont /FixtureSans /Encoding'
-    b' /Identity-H /DescendantFonts [4'
-    b' 0 R] /ToUnicode 5 0 R >>\nendobj'
-    b'\n4 0 obj\n<< /Type /Font /Subtype'
-    b' /CIDFontType2 /BaseFont /Fixtur'
-    b'eSans /CIDSystemInfo << /Registr'
-    b'y (Adobe) /Ordering (Identity) /'
-    b'Supplement 0 >> /FontDescriptor '
-    b'6 0 R /DW 1000 >>\nendobj\n5 0 obj'
-    b'\n<< /Length 478 >>\nstream\n/CIDIn'
-    b'it /ProcSet findresource begin\n1'
-    b'2 dict begin\nbegincmap\n/CIDSyste'
-    b'mInfo << /Registry (Adobe) /Orde'
-    b'ring (UCS) /Supplement 0 >> def\n'
-    b'/CMapName /Adobe-Identity-UCS de'
-    b'f\n/CMapType 2 def\n1 begincodespa'
-    b'cerange\n<0000> <FFFF>\nendcodespa'
-    b'cerange\n11 beginbfchar\n<0001> <6'
-    b'703>\n<0002> <8B70>\n<0003> <7D00>'
-    b'\n<0004> <9304>\n<0005> <5728>\n<00'
-    b'06> <9031>\n<0007> <4E09>\n<0008> '
-    b'<5BE9>\n<0009> <67E5>\n<000A> <981'
-    b'0>\n<000B> <7B97>\nendbfchar\nendcm'
-    b'ap\nCMapName currentdict /CMap de'
-    b'fineresource pop\nend\nend\nendstre'
-    b'am\nendobj\n6 0 obj\n<< /Type /Font'
-    b'Descriptor /FontName /FixtureSan'
-    b's /Flags 4 /FontBBox [0 -200 100'
-    b'0 900] /ItalicAngle 0 /Ascent 90'
-    b'0 /Descent -200 /CapHeight 700 /'
-    b'StemV 80 >>\nendobj\n7 0 obj\n<< /T'
-    b'ype /Page /Parent 2 0 R /MediaBo'
-    b'x [0 0 612 792] /Resources << /F'
-    b'ont << /F1 3 0 R >> >> /Contents'
-    b' 8 0 R >>\nendobj\n8 0 obj\n<< /Len'
-    b'gth 75 >>\nstream\nBT /F1 12 Tf 72'
-    b' 700 Td <00010002000300040005000'
-    b'6000700080009000A000B> Tj ET\nend'
-    b'stream\nendobj\nxref\n0 9\n000000000'
-    b'0 65535 f \n0000000015 00000 n \n0'
-    b'000000064 00000 n \n0000000121 00'
-    b'000 n \n0000000257 00000 n \n00000'
-    b'00441 00000 n \n0000000970 00000 '
-    b'n \n0000001139 00000 n \n000000126'
-    b'5 00000 n \ntrailer\n<< /Size 9 /R'
-    b'oot 1 0 R >>\nstartxref\n1390\n%%EO'
-    b'F\n'
+    b'%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Type /C'
+    b'atalog /Pages 2 0 R >>\nendobj\n2 0 '
+    b'obj\n<< /Type /Pages /Kids [6 0 R] '
+    b'/Count 1 >>\nendobj\n3 0 obj\n<< /Typ'
+    b'e /Font /Subtype /Type0 /BaseFont '
+    b'/FixtureMing /Encoding /UniCNS-UCS'
+    b'2-H /DescendantFonts [4 0 R] >>\nen'
+    b'dobj\n4 0 obj\n<< /Type /Font /Subty'
+    b'pe /CIDFontType0 /BaseFont /Fixtur'
+    b'eMing /CIDSystemInfo << /Registry '
+    b'(Adobe) /Ordering (CNS1) /Suppleme'
+    b'nt 0 >> /FontDescriptor 5 0 R /DW '
+    b'1000 >>\nendobj\n5 0 obj\n<< /Type /F'
+    b'ontDescriptor /FontName /FixtureMi'
+    b'ng /Flags 6 /FontBBox [0 -200 1000'
+    b' 900] /ItalicAngle 0 /Ascent 900 /'
+    b'Descent -200 /CapHeight 700 /StemV'
+    b' 80 >>\nendobj\n6 0 obj\n<< /Type /Pa'
+    b'ge /Parent 2 0 R /MediaBox [0 0 61'
+    b'2 792] /Resources << /Font << /F1 '
+    b'3 0 R >> >> /Contents 7 0 R >>\nend'
+    b'obj\n7 0 obj\n<< /Length 83 >>\nstrea'
+    b'm\nBT /F1 12 Tf 72 700 Td <98107B97'
+    b'5BE967E567038B707D009304572890314E'
+    b'098209884C> Tj ET\nendstream\nendobj'
+    b'\nxref\n0 8\n0000000000 65535 f \n0000'
+    b'000015 00000 n \n0000000064 00000 n'
+    b' \n0000000121 00000 n \n0000000243 0'
+    b'0000 n \n0000000423 00000 n \n000000'
+    b'0592 00000 n \n0000000718 00000 n \n'
+    b'trailer\n<< /Size 8 /Root 1 0 R >>\n'
+    b'startxref\n851\n%%EOF\n'
 )

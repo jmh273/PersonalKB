@@ -6,7 +6,10 @@ from pathlib import Path
 
 import pytest
 from httpx import AsyncClient, Response
+from sqlalchemy import select
 
+from app.database import async_session_factory
+from app.models import ItemFile
 from app.services.documents import doc_names
 from app.services.documents.extract_text import extract_text
 from tests.unit.doc_helpers import (
@@ -22,7 +25,12 @@ from tests.unit.doc_helpers import (
     stored_files,
     write_doc,
 )
-from tests.unit.pdf_fixture import ascii_pdf, blank_pdf
+from tests.unit.pdf_fixture import (
+    aes_encrypted_pdf,
+    ascii_pdf,
+    blank_pdf,
+    cjk_identity_pages_pdf,
+)
 from tests.unit.vt_fixture import import_prefix, make_group, new_category
 
 
@@ -33,6 +41,9 @@ async def _fresh(clean_db: None) -> None:
 
 
 NO_TEXT = "這份 PDF 沒有文字(可能是掃描檔),目前不支援"
+GARBLED = "這份 PDF 抽出的文字無法辨識(可能是字型編碼問題),目前不支援"
+GOOD = "預算審查會議紀錄在週三舉行"
+DEVANAGARI = "कखगघङचछजझञटठडढण"  # ToUnicode 對到天城文 = 抽出來就是亂碼
 
 
 async def test_partial_failure_imports_the_good_files_and_leaves_nothing_of_the_bad_one(
@@ -313,3 +324,66 @@ async def test_second_file_with_the_same_content_in_one_batch_is_refused_naming_
     assert "內容" in str(results[1]["error"])
     assert sorted(p.name for p in (kb_dir / "doc-批內重複").iterdir()) == ["a.pdf"]
     assert len((await client.get(ITEMS, params={"category_id": category})).json()) == 1
+
+
+# --- pdf-extract-pdfminer 2.3:亂碼頁與加密經 API 的結果 ---
+
+
+async def _file_count_with_sha(digest: str) -> int:
+    async with async_session_factory() as session:
+        rows = await session.execute(select(ItemFile).where(ItemFile.sha256 == digest))
+        return len(list(rows.scalars()))
+
+
+async def test_pdf_with_a_garbled_page_imports_with_a_warning_and_the_view_drops_the_page(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path
+) -> None:
+    category = await new_category(client, "doc-亂碼頁")
+    write_doc(tmp_path / "src", "g.pdf", cjk_identity_pages_pdf([GOOD, DEVANAGARI, GOOD]))
+    result = (await import_docs(client, tmp_path / "src", ["g.pdf"], category))[0]
+    assert result["error"] is None, result
+    assert "第 2 頁" in str(result["warning"]) and "無法辨識" in str(result["warning"])
+    body = (await client.get(f"{ITEMS}{result['item_id']}/document")).json()
+    assert {row["page"] for row in body["lines"]} == {1, 3}
+
+
+async def test_pdf_with_every_page_garbled_is_refused_and_leaves_nothing(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path
+) -> None:
+    category = await new_category(client, "doc-全亂碼")
+    data = cjk_identity_pages_pdf([DEVANAGARI] * 2)
+    write_doc(tmp_path / "src", "g.pdf", data)
+    result = (await import_docs(client, tmp_path / "src", ["g.pdf"], category))[0]
+    assert result["error"] == GARBLED
+    assert result["item_id"] is None
+    folder = kb_dir / "doc-全亂碼"
+    assert not folder.exists() or list(folder.iterdir()) == []  # 沒有任何同名檔(含 .pkb-tmp)
+    assert await _file_count_with_sha(sha(data)) == 0
+
+
+async def test_update_refuses_a_source_that_became_all_garbled_and_keeps_everything(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path
+) -> None:
+    category = await new_category(client, "doc-變亂碼")
+    src = tmp_path / "src"
+    original = ascii_pdf([LONG_TEXT])
+    pdf = write_doc(src, "a.pdf", original)
+    item_id = await import_doc(client, src, "a.pdf", category)
+    pdf.write_bytes(cjk_identity_pages_pdf([DEVANAGARI] * 2))
+    os.utime(pdf, ns=(STAMP_NS + 1_000_000_000, STAMP_NS + 1_000_000_000))
+    assert (await scan_docs(client, src))["a.pdf"]["status"] == "source_updated"
+    response = await _update(client, item_id)
+    assert response.status_code == 409
+    assert response.json()["detail"] == GARBLED
+    assert sha((kb_dir / "doc-變亂碼" / "a.pdf").read_bytes()) == sha(original)
+    assert leftovers(kb_dir / "doc-變亂碼") == []
+
+
+async def test_pdf_encrypted_with_an_empty_user_password_imports(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path
+) -> None:
+    category = await new_category(client, "doc-空密碼")
+    write_doc(tmp_path / "src", "e.pdf", aes_encrypted_pdf("", "AES-256"))
+    item_id = await import_doc(client, tmp_path / "src", "e.pdf", category)
+    body = (await client.get(f"{ITEMS}{item_id}/document")).json()
+    assert [row["text"].strip() for row in body["lines"]] == ["Budget review on Wednesday"]
