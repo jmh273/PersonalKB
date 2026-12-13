@@ -30,7 +30,7 @@ async function mountAt(
   return wrapper
 }
 
-const NAV = ['nav-library', 'nav-ask', 'nav-settings'] as const
+const NAV = ['nav-library', 'nav-ask', 'nav-graph', 'nav-settings'] as const
 
 function expectOnlyCurrent(wrapper: Awaited<ReturnType<typeof mountAt>>, current: string, ariaCurrent = 'true') {
   for (const id of NAV) {
@@ -48,20 +48,23 @@ function expectOnlyCurrent(wrapper: Awaited<ReturnType<typeof mountAt>>, current
 describe('區段宣告', () => {
   it('每條路由都宣告了區段,且值合法', () => {
     for (const route of routes) {
-      expect(['library', 'ask', 'settings'], `路由 ${route.path} 沒有宣告合法的 meta.section`).toContain(
+      expect(['library', 'ask', 'graph', 'settings'], `路由 ${route.path} 沒有宣告合法的 meta.section`).toContain(
         route.meta?.section,
       )
     }
   })
 
-  it('各路由的區段與字面值表一致,且路由數為 8', () => {
+  it('各路由的區段與字面值表一致,且路由數為 11', () => {
     const expected: Record<string, string> = {
       '/': 'library',
       '/import': 'library',
       '/import/documents': 'library',
       '/items/:id/play': 'library',
       '/items/:id/view': 'library',
-      '/categories/:id/graph': 'library',
+      '/import/graph': 'library',
+      '/categories/:id/graph': 'graph',
+      '/graphs': 'graph',
+      '/graphs/:id': 'graph',
       '/ask': 'ask',
       '/settings': 'settings',
     }
@@ -71,12 +74,12 @@ describe('區段宣告', () => {
       expect(route?.meta?.section, `路由 ${path} 的區段`).toBe(section)
     }
     // 新增路由時此條紅,提醒補上面的表
-    expect(routes.length).toBe(8)
+    expect(routes.length).toBe(11)
   })
 })
 
 describe('導覽標示目前區段', () => {
-  it.each(['/', '/import', '/import/documents', '/items/3/play', '/items/3/view', '/categories/3/graph'])(
+  it.each(['/', '/import', '/import/documents', '/items/3/play', '/items/3/view', '/import/graph'])(
     '%s 時只有「資料」是目前區段',
     async (path) => {
       const wrapper = await mountAt(path)
@@ -88,6 +91,17 @@ describe('導覽標示目前區段', () => {
     const wrapper = await mountAt('/ask')
     expectOnlyCurrent(wrapper, 'nav-ask')
     expect(wrapper.get('[data-testid="nav-ask"]').attributes('aria-current')).not.toBe('page')
+  })
+
+  it.each(['/graphs', '/graphs/3'])('%s 時只有「概念圖」是目前區段', async (path) => {
+    const wrapper = await mountAt(path)
+    expectOnlyCurrent(wrapper, 'nav-graph')
+  })
+
+  it('導覽四個連結由左至右為資料、問答、概念圖、設定', async () => {
+    const wrapper = await mountAt('/')
+    const texts = wrapper.findAll('.app-nav a').map((a) => a.text())
+    expect(texts).toEqual(['資料', '問答', '概念圖', '設定'])
   })
 
   it('/settings 時只有「設定」是目前區段', async () => {
@@ -142,6 +156,9 @@ describe('版面模式(ask-layout-scroll)', () => {
       '/items/:id/play': undefined,
       '/items/:id/view': undefined,
       '/categories/:id/graph': undefined,
+      '/graphs': undefined,
+      '/graphs/:id': undefined,
+      '/import/graph': undefined,
       '/ask': 'fill',
       '/settings': undefined,
     }
@@ -214,3 +231,25 @@ describe('概念圖頁樣式宣告(knowledge-graph)', () => {
     for (const file of FILES) expect(read(file).length).toBeGreaterThan(100)
   })
 })
+
+// concept-graph-section 3.4:概念圖首頁的樣式宣告掃描。
+// 盲區:只掃原始碼,不證明實際寬度(是否真的沒有橫向捲軸由 5.4 以瀏覽器讀數佐證)。
+describe('概念圖首頁樣式宣告(concept-graph-section)', () => {
+  function read(file: string): string {
+    return readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../src', file), 'utf8')
+  }
+
+  it('GraphsView.vue 表格外層宣告 overflow-x: auto(只掃原始碼,不證明實際寬度)', () => {
+    const src = read('views/GraphsView.vue')
+    expect(src).toMatch(/overflow-x:\s*auto/)
+  })
+
+  it('GraphsView.vue 不含強調色與 v-html(只掃原始碼,不證明實際寬度)', () => {
+    const src = read('views/GraphsView.vue').toLowerCase()
+    for (const banned of ['var(--accent)', '#2f5d7c', 'v-html', 'innerhtml']) {
+      expect(src.includes(banned), `GraphsView.vue 含 ${banned}`).toBe(false)
+    }
+    expect(src.length).toBeGreaterThan(500)
+  })
+})
+

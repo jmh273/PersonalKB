@@ -100,8 +100,18 @@ function select(id: number | null): void {
           >匯入文件</RouterLink
         >
         <RouterLink
+          :to="
+            store.currentCategoryId === null
+              ? { path: '/import/graph' }
+              : { path: '/import/graph', query: { category: String(store.currentCategoryId) } }
+          "
+          class="button"
+          data-testid="import-graph-link"
+          >匯入知識圖譜</RouterLink
+        >
+        <RouterLink
           v-if="graphCategoryId !== null"
-          :to="{ path: `/categories/${graphCategoryId}/graph` }"
+          :to="{ path: `/graphs/${graphCategoryId}` }"
           class="button"
           data-testid="concept-graph-link"
           >概念圖</RouterLink

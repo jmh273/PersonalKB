@@ -10,6 +10,8 @@ vi.mock('../../src/services/api', async (importOriginal) => ({
 
 import App from '../../src/App.vue'
 import { createAppRouter } from '../../src/router'
+import GraphsView from '../../src/views/GraphsView.vue'
+import GraphImportView from '../../src/views/GraphImportView.vue'
 import DocumentImportView from '../../src/views/DocumentImportView.vue'
 import DocumentView from '../../src/views/DocumentView.vue'
 import AskView from '../../src/views/AskView.vue'
@@ -42,5 +44,28 @@ describe('路由與導覽', () => {
     const router = createAppRouter(createMemoryHistory())
     expect(router.resolve('/import/documents').matched[0]?.components?.default).toBe(DocumentImportView)
     expect(router.resolve('/items/3/view').matched[0]?.components?.default).toBe(DocumentView)
+  })
+
+  it('nav-graph 連 /graphs、文字概念圖(concept-graph-section)', async () => {
+    const router = createAppRouter(createMemoryHistory())
+    const wrapper = mount(App, { global: { plugins: [router], stubs: { RouterView: true } } })
+    await router.isReady()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="nav-graph"]').attributes('href')).toBe('/graphs')
+    expect(wrapper.get('[data-testid="nav-graph"]').text()).toBe('概念圖')
+  })
+
+  it('舊網址 /categories/3/graph?concept=tcm_alisma 轉到 /graphs/3?concept=tcm_alisma', async () => {
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/categories/3/graph?concept=tcm_alisma')
+    expect(router.currentRoute.value.path).toBe('/graphs/3')
+    expect(router.currentRoute.value.query).toEqual({ concept: 'tcm_alisma' })
+    expect(router.currentRoute.value.fullPath).toBe('/graphs/3?concept=tcm_alisma')
+  })
+
+  it('/graphs、/import/graph 解析到對應元件', () => {
+    const router = createAppRouter(createMemoryHistory())
+    expect(router.resolve('/graphs').matched[0]?.components?.default).toBe(GraphsView)
+    expect(router.resolve('/import/graph').matched[0]?.components?.default).toBe(GraphImportView)
   })
 })

@@ -53,6 +53,13 @@ function ariaCurrent(section: Section): 'true' | undefined {
           >問答</RouterLink
         >
         <RouterLink
+          to="/graphs"
+          data-testid="nav-graph"
+          :class="{ 'is-current': current === 'graph' }"
+          :aria-current="ariaCurrent('graph')"
+          >概念圖</RouterLink
+        >
+        <RouterLink
           to="/settings"
           data-testid="nav-settings"
           :class="{ 'is-current': current === 'settings' }"

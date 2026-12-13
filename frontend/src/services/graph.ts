@@ -67,6 +67,23 @@ export interface GraphImportResult {
   unmatched: GraphUnmatched
 }
 
+// 列表端點(concept-graph-section D3);欄位與型別逐字對應。
+export interface GraphSummary {
+  category_id: number
+  category_name: string
+  status: 'ok' | 'error'
+  error: string | null
+  title: string | null
+  concepts: number | null
+  relations: number | null
+  groups: number | null
+  updated_at: string | null
+}
+
+export function listGraphs(): Promise<GraphSummary[]> {
+  return request<GraphSummary[]>('/graphs/')
+}
+
 export function getGraph(categoryId: number): Promise<ConceptGraphRead> {
   return request<ConceptGraphRead>(`/categories/${categoryId}/graph`)
 }

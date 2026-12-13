@@ -355,6 +355,21 @@ describe('SettingsView 頁籤(settings-tabs)', () => {
     expect(cat.get(sel('key-input')).isVisible()).toBe(false)
   })
 
+  it('分類頁籤內沒有「匯入概念圖」「重新匯入概念圖」「刪除概念圖」文字(concept-graph-section)', async () => {
+    const w = await mountView({
+      url: '/settings?tab=categories',
+      categories: [
+        { id: 1, name: '會議', item_count: 2, has_graph: false },
+        { id: 2, name: '中醫', item_count: 6, has_graph: true },
+      ],
+    })
+    const panel = w.get(sel('panel-categories'))
+    expect(panel.find(sel('category-2')).exists()).toBe(true)
+    for (const text of ['匯入概念圖', '重新匯入概念圖', '刪除概念圖']) {
+      expect(panel.text(), text).not.toContain(text)
+    }
+  })
+
   it('點頁籤改網址;上一頁切回;點目前頁籤不 push', async () => {
     const w = await mountView()
     const push = vi.spyOn(router, 'push')

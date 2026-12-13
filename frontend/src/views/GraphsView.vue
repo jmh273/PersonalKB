@@ -1,0 +1,171 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
+import { deleteGraph, listGraphs } from '../services/graph'
+import type { GraphSummary } from '../services/graph'
+import { useLibraryStore } from '../stores/library'
+import { formatTurnTime } from '../utils/conversation'
+
+// 概念圖首頁(concept-graph-section D4):列出所有有概念圖的分類。
+const store = useLibraryStore()
+const graphs = ref<GraphSummary[]>([])
+const loading = ref(true)
+const error = ref('')
+const listFailed = ref(false)
+const pendingDelete = ref<GraphSummary | null>(null)
+
+function messageOf(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
+async function loadList(): Promise<void> {
+  try {
+    graphs.value = await listGraphs()
+    listFailed.value = false
+    error.value = ''
+  } catch (e) {
+    graphs.value = []
+    listFailed.value = true
+    error.value = messageOf(e)
+  }
+}
+
+onMounted(async () => {
+  loading.value = true
+  await Promise.all([loadList(), store.loadCategories().catch(() => undefined)])
+  loading.value = false
+})
+
+function timeText(iso: string | null): string {
+  return iso === null ? '—' : formatTurnTime(iso)
+}
+
+async function confirmDelete(): Promise<void> {
+  const target = pendingDelete.value
+  pendingDelete.value = null
+  if (!target) return
+  try {
+    await deleteGraph(target.category_id)
+  } catch (e) {
+    error.value = messageOf(e)
+    return
+  }
+  await Promise.all([loadList(), store.loadCategories().catch(() => undefined)])
+}
+</script>
+
+<template>
+  <div class="graphs">
+    <div class="page-head">
+      <h1>概念圖</h1>
+      <RouterLink to="/import/graph" class="button" data-testid="graphs-import-link">匯入知識圖譜</RouterLink>
+    </div>
+    <p class="page-desc">每個分類可以有一張概念圖,匯入時選擇分類</p>
+
+    <p v-if="loading" class="status" data-testid="graphs-loading">載入中…</p>
+    <template v-else>
+      <p v-if="error" class="error" data-testid="error">{{ error }}</p>
+      <div v-if="!listFailed && graphs.length === 0" class="status" data-testid="graphs-empty">
+        <p>還沒有任何概念圖。</p>
+        <RouterLink to="/import/graph" class="button" data-testid="graphs-empty-import">匯入知識圖譜</RouterLink>
+      </div>
+      <div v-else-if="graphs.length > 0" class="table-wrap">
+        <table data-testid="graphs-table">
+          <thead>
+            <tr>
+              <th>分類</th>
+              <th>標題</th>
+              <th>概念</th>
+              <th>關係</th>
+              <th>更新時間</th>
+              <th>動作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="g in graphs" :key="g.category_id" :data-testid="`graph-row-${g.category_id}`">
+              <td>{{ g.category_name }}</td>
+              <template v-if="g.status === 'ok'">
+                <td>{{ g.title ?? '(沒有標題)' }}</td>
+                <td>{{ g.concepts }}</td>
+                <td>{{ g.relations }}</td>
+              </template>
+              <template v-else>
+                <td class="error" :data-testid="`graph-status-${g.category_id}`">{{ g.error }}</td>
+                <td>—</td>
+                <td>—</td>
+              </template>
+              <td>{{ timeText(g.updated_at) }}</td>
+              <td class="actions">
+                <RouterLink
+                  v-if="g.status === 'ok'"
+                  :to="`/graphs/${g.category_id}`"
+                  class="button"
+                  :data-testid="`graph-view-${g.category_id}`"
+                  >檢視</RouterLink
+                >
+                <RouterLink
+                  :to="{ path: '/import/graph', query: { category: String(g.category_id) } }"
+                  class="button"
+                  :data-testid="`graph-reimport-${g.category_id}`"
+                  >重新匯入</RouterLink
+                >
+                <button type="button" :data-testid="`graph-delete-${g.category_id}`" @click="pendingDelete = g">
+                  刪除
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
+
+    <ConfirmDialog
+      v-if="pendingDelete"
+      :target="`刪除分類「${pendingDelete.category_name}」的概念圖?`"
+      confirm-label="刪除"
+      @confirm="confirmDelete"
+      @cancel="pendingDelete = null"
+    />
+  </div>
+</template>
+
+<style scoped>
+/* 標題與入口並排,入口緊接標題、不推到最右(與資料頁標題列一致) */
+.page-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 0.75rem;
+  row-gap: 0.5rem;
+}
+.page-head h1 {
+  margin: 0;
+}
+.status {
+  color: var(--muted);
+}
+.table-wrap {
+  overflow-x: auto;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+th,
+td {
+  text-align: left;
+  padding: 0.4rem 0.75rem 0.4rem 0;
+  border-bottom: 1px solid var(--line);
+  vertical-align: baseline;
+}
+th {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  white-space: nowrap;
+}
+</style>

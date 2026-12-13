@@ -31,6 +31,19 @@ const heading = computed(() => {
   return name ? `${name} 概念圖` : '概念圖'
 })
 
+const categoryName = computed(() => store.categories.find((c) => c.id === categoryId.value)?.name ?? null)
+
+// 切換分類的選項:有概念圖的分類,加上目前分類(名稱已知時),依分類清單順序
+const switchOptions = computed(() =>
+  store.categories.filter((c) => c.has_graph || c.id === categoryId.value),
+)
+
+function switchTo(event: Event): void {
+  const id = Number((event.target as HTMLSelectElement).value)
+  if (!Number.isInteger(id) || id === categoryId.value) return
+  void router.push(`/graphs/${id}`)
+}
+
 function queryConcept(): string | null {
   const raw = route.query.concept
   const value = Array.isArray(raw) ? raw[0] : raw
@@ -60,6 +73,15 @@ async function load(): Promise<void> {
 onMounted(async () => {
   await Promise.all([load(), store.loadCategories().catch(() => undefined)])
 })
+
+// 同一元件實例在 /graphs/1 → /graphs/2 時不會重新掛載:參數變動時清空「上一個」並重載
+watch(
+  () => route.params.id,
+  () => {
+    history.value = []
+    void load()
+  },
+)
 
 // 換中心:網址的 concept 以 replace 同步(不新增瀏覽紀錄)
 function syncUrl(id: string): void {
@@ -92,15 +114,29 @@ watch(
 
 <template>
   <div class="graph-page">
-    <Breadcrumb current="概念圖" :category-id="categoryId" />
+    <Breadcrumb :current="categoryName ?? '檢視'" root="graphs" />
     <h1 data-testid="graph-heading">{{ heading }}</h1>
     <p v-if="graph?.title" class="subtitle" data-testid="graph-title">{{ graph.title }}</p>
+    <select
+      v-if="switchOptions.length >= 2"
+      class="switch"
+      aria-label="切換分類"
+      data-testid="graph-switch"
+      :value="categoryId"
+      @change="switchTo"
+    >
+      <option v-for="c in switchOptions" :key="c.id" :value="c.id" :selected="c.id === categoryId">
+        {{ c.name }}
+      </option>
+    </select>
 
     <p v-if="loading" class="status" data-testid="graph-loading">載入中…</p>
     <div v-else-if="noGraph" class="status" data-testid="graph-empty">
       <p>這個分類還沒有概念圖。</p>
-      <RouterLink :to="{ path: '/settings', query: { tab: 'categories' } }" data-testid="graph-import-link"
-        >到設定匯入</RouterLink
+      <RouterLink
+        :to="{ path: '/import/graph', query: { category: String(categoryId) } }"
+        data-testid="graph-import-link"
+        >匯入知識圖譜</RouterLink
       >
     </div>
     <p v-else-if="error" class="error" data-testid="graph-error">{{ error }}</p>
@@ -138,6 +174,10 @@ watch(
   margin: 0 0 0.75rem;
   font-size: 13px;
   color: var(--muted);
+}
+.switch {
+  align-self: flex-start;
+  margin: 0 0 0.5rem;
 }
 .status {
   color: var(--muted);

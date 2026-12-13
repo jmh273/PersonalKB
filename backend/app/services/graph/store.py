@@ -5,8 +5,10 @@
 """
 
 import asyncio
+from datetime import UTC, datetime
 from pathlib import Path
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Category
@@ -18,6 +20,7 @@ from app.schemas.graph import (
     GraphRef,
     GraphRelationRead,
     GraphSource,
+    GraphSummary,
     GraphUnmatched,
 )
 from app.services.graph import format as graph_format
@@ -171,3 +174,63 @@ async def delete_graph(db: AsyncSession, category_id: int) -> None:
         if not await asyncio.to_thread(path.is_file):
             raise NotFoundError(NO_GRAPH)
         await asyncio.to_thread(kb_files.remove_file, path)
+
+
+def _summarize(category: Category) -> GraphSummary | None:
+    """同步(在執行緒裡跑):一個分類的列表摘要;沒有圖檔、或檢查後到讀取前消失 → None。只讀。"""
+    path = layout.graph_file_path(category.name)  # 位置設定無效 → KbLocationError,整個列表失敗
+    if not path.is_file():
+        return None
+    updated_at: str | None
+    try:
+        updated_at = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC).isoformat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        updated_at = None
+
+    def failed(reason: str) -> GraphSummary:
+        return GraphSummary(
+            category_id=category.id,
+            category_name=category.name,
+            status="error",
+            error=f"概念圖檔無法讀取:{reason}",
+            title=None,
+            concepts=None,
+            relations=None,
+            groups=None,
+            updated_at=updated_at,
+        )
+
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return failed(exc.strerror or str(exc))
+    try:
+        graph = parse_concept_graph(data)
+    except InvalidInputError as exc:
+        return failed(exc.message)
+    return GraphSummary(
+        category_id=category.id,
+        category_name=category.name,
+        status="ok",
+        error=None,
+        title=graph.title,
+        concepts=len(graph.concepts),
+        relations=len(graph.relations),
+        groups=len(graph.groups),
+        updated_at=updated_at,
+    )
+
+
+async def list_graphs(db: AsyncSession) -> list[GraphSummary]:
+    """所有有概念圖的分類的摘要(分類清單順序)。只讀、不取 kb_lock;單張壞檔只讓該筆 status="error"。"""
+    categories = list((await db.execute(select(Category).order_by(Category.name_key, Category.id))).scalars())
+
+    def collect() -> list[GraphSummary]:
+        rows = (_summarize(category) for category in categories)
+        return [row for row in rows if row is not None]
+
+    return await asyncio.to_thread(collect)

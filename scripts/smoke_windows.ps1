@@ -28,6 +28,9 @@
                  reads the document back: every line is on page 1 and the lines joined (whitespace removed) MUST
                  equal the expected text, spelled out as code points to stay ASCII. That PDF needs the pdfminer CMap
                  data files, so this is the create-and-read-back proof for the whole PDF path in the bundle.
+                 Then it imports a tiny concept graph into the same category, reads it back, and then lists all
+                 concept graphs (GET /graphs/): the list MUST show that graph (status ok, 2 concepts, 1 relation,
+                 0 groups, the category name), which proves the list route and its file-reading path in the bundle.
                  Then it checks the conversation and speech routes (migration 0004 and the router wiring). The smoke
                  has no Gemini key, and a conversation can only be created by a successful answer, so "create and
                  read back" is NOT possible here (the real-key run is a manual step of the verifier). What it does
@@ -324,6 +327,23 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
             throw (New-SmokeError 13 ("[SMOKE-DATA] a second concept graph import without replace answered " + $graphAgain.Status + " (expected 409). Body: " + $graphAgain.Body))
         }
         Write-Host "[SMOKE-DATA] ok: concept graph imported, read back (source matched to the document), has_graph true, repeat import refused"
+
+        # Concept graph list: GET /graphs/ (new route, new file-reading path) must show the graph imported above.
+        # @(...) keeps a single result an array (PowerShell would unwrap it).
+        try {
+            $graphList = Invoke-SmokeHttp ($base + $ApiBase + "/graphs/") "Get" $null $null
+        } catch {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the concept graph list request failed (is the concept graph list route in this bundle?): " + $_.Exception.Message))
+        }
+        if ($graphList.Status -ne 200) {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the concept graph list answered " + $graphList.Status + " (expected 200). Body: " + $graphList.Body))
+        }
+        $graphListRows = @($graphList.Body | ConvertFrom-Json)
+        $graphListMine = @($graphListRows | Where-Object { $_.category_id -eq $created.id })
+        if ($graphListMine.Count -ne 1 -or $graphListMine[0].status -ne "ok" -or $graphListMine[0].concepts -ne 2 -or $graphListMine[0].relations -ne 1 -or $graphListMine[0].groups -ne 0 -or $graphListMine[0].category_name -ne $categoryName) {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the concept graph list does not show the imported graph (expected status ok, 2 concepts, 1 relation, 0 groups, category " + $categoryName + "). Body: " + $graphList.Body))
+        }
+        Write-Host "[SMOKE-DATA] ok: concept graph list reads the imported graph back"
 
         # PDF with a predefined CMap: the bytes come from the base64 block at the top, in another folder of the
         # throw-away data directory. Without pdfminer's CMap data files in the bundle the text cannot be extracted.

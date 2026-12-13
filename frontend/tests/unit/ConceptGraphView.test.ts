@@ -77,7 +77,7 @@ function cssColor(hex: string): string {
   return el.style.color
 }
 
-async function mountAt(url = '/categories/1/graph') {
+async function mountAt(url = '/graphs/1') {
   const pinia = createPinia()
   setActivePinia(pinia)
   const router = createAppRouter(createMemoryHistory())
@@ -109,17 +109,24 @@ beforeEach(() => {
 })
 
 describe('頁首', () => {
-  it('標題「中醫 概念圖」、檔案標題小字、麵包屑「資料 › 概念圖」', async () => {
+  it('標題「中醫 概念圖」、檔案標題小字、麵包屑「概念圖 › 中醫」', async () => {
     const { wrapper } = await mountAt()
     expect(wrapper.get('h1').text()).toBe('中醫 概念圖')
     expect(wrapper.get('[data-testid="graph-title"]').text()).toBe('古中醫 體質自療師')
-    expect(wrapper.get('[data-testid="breadcrumb"]').text().replace(/\s+/g, '')).toBe('資料›概念圖')
+    expect(wrapper.get('[data-testid="breadcrumb"]').text().replace(/\s+/g, '')).toBe('概念圖›中醫')
     expect(g.getGraph).toHaveBeenCalledWith(1)
   })
 
-  it('麵包屑的「資料」回到該分類的清單(store 沒有選分類也是)', async () => {
+  it('麵包屑的「概念圖」連 /graphs,沒有「資料」根', async () => {
     const { wrapper } = await mountAt()
-    expect(wrapper.get('[data-testid="breadcrumb-library"]').attributes('href')).toBe('/?category=1')
+    expect(wrapper.get('[data-testid="breadcrumb-graphs"]').attributes('href')).toBe('/graphs')
+    expect(wrapper.find('[data-testid="breadcrumb-library"]').exists()).toBe(false)
+  })
+
+  it('分類不存在:麵包屑目前項為「檢視」', async () => {
+    g.getGraph.mockRejectedValue(new Error('找不到這個分類'))
+    const { wrapper } = await mountAt('/graphs/99')
+    expect(wrapper.get('[data-testid="breadcrumb"]').text().replace(/\s+/g, '')).toBe('概念圖›檢視')
   })
 
   it('沒有 title 的圖不顯示小字', async () => {
@@ -130,20 +137,20 @@ describe('頁首', () => {
 })
 
 describe('空狀態與錯誤', () => {
-  it('沒有概念圖:顯示句子與連到設定頁分類頁籤的連結,麵包屑仍在', async () => {
+  it('沒有概念圖:顯示句子與連到匯入知識圖譜頁的連結,麵包屑仍在', async () => {
     g.getGraph.mockRejectedValue(new Error('這個分類還沒有概念圖'))
-    const { wrapper } = await mountAt('/categories/2/graph')
+    const { wrapper } = await mountAt('/graphs/2')
     expect(wrapper.get('[data-testid="graph-empty"]').text()).toContain('這個分類還沒有概念圖。')
     const link = wrapper.get('[data-testid="graph-import-link"]')
-    expect(link.text()).toBe('到設定匯入')
-    expect(link.attributes('href')).toBe('/settings?tab=categories')
+    expect(link.text()).toBe('匯入知識圖譜')
+    expect(link.attributes('href')).toBe('/import/graph?category=2')
     expect(wrapper.find('[data-testid="breadcrumb"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="graph-error"]').exists()).toBe(false)
   })
 
-  it('其他錯誤:顯示後端原因,麵包屑仍在,沒有「到設定匯入」', async () => {
+  it('其他錯誤:顯示後端原因,麵包屑仍在,沒有「匯入知識圖譜」', async () => {
     g.getGraph.mockRejectedValue(new Error('找不到這個分類'))
-    const { wrapper } = await mountAt('/categories/99/graph')
+    const { wrapper } = await mountAt('/graphs/99')
     expect(wrapper.get('[data-testid="graph-error"]').text()).toBe('找不到這個分類')
     expect(wrapper.find('[data-testid="breadcrumb"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="graph-import-link"]').exists()).toBe(false)
@@ -193,12 +200,12 @@ describe('初始中心與網址', () => {
   })
 
   it('?concept=zx → 澤瀉', async () => {
-    const { wrapper } = await mountAt('/categories/1/graph?concept=zx')
+    const { wrapper } = await mountAt('/graphs/1?concept=zx')
     expect(centerLabel(wrapper)).toBe('澤瀉')
   })
 
   it('?concept=nope → 關係數最多者,不顯示錯誤', async () => {
-    const { wrapper } = await mountAt('/categories/1/graph?concept=nope')
+    const { wrapper } = await mountAt('/graphs/1?concept=nope')
     expect(centerLabel(wrapper)).toBe('五苓散')
     expect(wrapper.find('[data-testid="graph-error"]').exists()).toBe(false)
   })
@@ -363,7 +370,7 @@ describe('概念卡片', () => {
   })
 
   it('沒有說明 →「(沒有說明)」;沒有出處不顯示「首次出處」', async () => {
-    const { wrapper } = await mountAt('/categories/1/graph?concept=zx')
+    const { wrapper } = await mountAt('/graphs/1?concept=zx')
     expect(wrapper.get('[data-testid="card-note"]').text()).toBe('(沒有說明)')
     expect(wrapper.get('[data-testid="card-meta"]').text()).toBe('藥材')
   })
@@ -378,7 +385,7 @@ describe('概念卡片', () => {
   })
 
   it('存疑的調理句子:「子宮肌瘤 可用 桂枝茯苓丸 調理」帶「存疑」', async () => {
-    const { wrapper } = await mountAt('/categories/1/graph?concept=fj')
+    const { wrapper } = await mountAt('/graphs/1?concept=fj')
     const rel = wrapper.get('[data-testid="card-group-treated_by"] [data-testid="card-rel"]')
     expect(rel.text().replace(/\s+/g, ' ')).toContain('子宮肌瘤 可用 桂枝茯苓丸 調理')
     expect(rel.get('[data-testid="tag-ambiguous"]').text()).toBe('存疑')
@@ -399,7 +406,7 @@ describe('概念卡片', () => {
   })
 
   it('所屬群組:列出群組與成員,點成員換中心;沒有群組時不顯示', async () => {
-    const { wrapper } = await mountAt('/categories/1/graph?concept=zx')
+    const { wrapper } = await mountAt('/graphs/1?concept=zx')
     const groups = wrapper.get('[data-testid="card-groups"]')
     expect(groups.get('h3').text()).toBe('所屬群組')
     expect(groups.get('[data-testid="card-group"]').text()).toContain('五苓散組成與主症')
@@ -444,19 +451,113 @@ describe('出處', () => {
       c.id === 'zx' ? { ...c, refs: [{ source: 's2', line_from: 3, line_to: 4, anchor_line: null, start_ms: null }] } : c,
     )
     g.getGraph.mockResolvedValue(data)
-    const stale = await mountAt('/categories/1/graph?concept=zx')
+    const stale = await mountAt('/graphs/1?concept=zx')
     expect(stale.wrapper.get('[data-testid="card-meta"] [data-testid="card-stale"]').text()).toBe(
       '原文已更新,位置可能有偏差',
     )
-    const fresh = await mountAt('/categories/1/graph?concept=wl')
+    const fresh = await mountAt('/graphs/1?concept=wl')
     expect(fresh.wrapper.find('[data-testid="card-stale"]').exists()).toBe(false)
   })
 
   it('對不上的出處:純文字、不是連結', async () => {
-    const { wrapper } = await mountAt('/categories/1/graph?concept=fj')
+    const { wrapper } = await mountAt('/graphs/1?concept=fj')
     const rel = wrapper.get('[data-testid="card-group-treated_by"] [data-testid="card-rel"]')
     expect(rel.get('[data-testid="ref-plain"]').text()).toBe('x.txt 第 3–5 行(這個分類找不到此來源)')
     expect(rel.find('[data-testid="ref-link"]').exists()).toBe(false)
     expect(rel.find('[data-testid="ref-stale"]').exists()).toBe(false)
+  })
+})
+
+// concept-graph-section 3.6:切換分類、換參數重載、舊網址轉址
+describe('切換分類與重載(concept-graph-section)', () => {
+  function otherGraph(): ConceptGraphRead {
+    return {
+      ...fixture(),
+      category_id: 2,
+      title: '測試圖標題',
+      concepts: [concept('aa', '甲'), concept('bb', '乙')],
+      relations: [rel('aa', 'bb', 'belongs_to')],
+      groups: [],
+      sources: [],
+    }
+  }
+
+  beforeEach(() => {
+    m.listCategories.mockResolvedValue([
+      { id: 1, name: '中醫', item_count: 6, has_graph: true },
+      { id: 2, name: '測試圖', item_count: 0, has_graph: true },
+      { id: 3, name: '會議', item_count: 0, has_graph: false },
+    ])
+    g.getGraph.mockImplementation(async (id: number) => (id === 2 ? otherGraph() : fixture()))
+  })
+
+  const sw = (w: W) => w.get('[data-testid="graph-switch"]')
+
+  it('兩個分類有圖:有選單(aria-label「切換分類」)、目前值為目前分類、選項為有圖的分類', async () => {
+    const { wrapper } = await mountAt()
+    expect(sw(wrapper).attributes('aria-label')).toBe('切換分類')
+    expect((sw(wrapper).element as HTMLSelectElement).value).toBe('1')
+    expect(sw(wrapper).findAll('option').map((o) => o.text())).toEqual(['中醫', '測試圖'])
+  })
+
+  it('只有目前一個有圖:沒有選單', async () => {
+    m.listCategories.mockResolvedValue([
+      { id: 1, name: '中醫', item_count: 6, has_graph: true },
+      { id: 3, name: '會議', item_count: 0, has_graph: false },
+    ])
+    const { wrapper } = await mountAt()
+    expect(wrapper.find('[data-testid="graph-switch"]').exists()).toBe(false)
+  })
+
+  it('沒有概念圖的空狀態時仍可切走(目前分類併入選項)', async () => {
+    g.getGraph.mockRejectedValue(new Error('這個分類還沒有概念圖'))
+    const { wrapper } = await mountAt('/graphs/3')
+    expect(wrapper.find('[data-testid="graph-empty"]').exists()).toBe(true)
+    expect(sw(wrapper).findAll('option').map((o) => o.text())).toEqual(['中醫', '測試圖', '會議'])
+    expect((sw(wrapper).element as HTMLSelectElement).value).toBe('3')
+  })
+
+  it('選另一個 → 網址 /graphs/2、getGraph(2)、標題改變、「上一個」停用、concept 不帶', async () => {
+    const { wrapper, router } = await mountAt('/graphs/1?concept=zx')
+    await sw(wrapper).setValue('2')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/graphs/2')
+    expect(g.getGraph).toHaveBeenLastCalledWith(2)
+    expect(wrapper.get('h1').text()).toBe('測試圖 概念圖')
+    expect(wrapper.get('[data-testid="graph-title"]').text()).toBe('測試圖標題')
+    expect(wrapper.get('[data-testid="graph-back"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="breadcrumb"]').text().replace(/\s+/g, '')).toBe('概念圖›測試圖')
+  })
+
+  it('換分類前先換過中心(「上一個」可按),換分類後清空', async () => {
+    const { wrapper } = await mountAt()
+    await node(wrapper, 'zx').trigger('click')
+    expect(wrapper.get('[data-testid="graph-back"]').attributes('disabled')).toBeUndefined()
+    await sw(wrapper).setValue('2')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="graph-back"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('切換用 router.push(新增瀏覽紀錄);router.back() 回到原分類並重載', async () => {
+    const { wrapper, router } = await mountAt()
+    const push = vi.spyOn(router, 'push')
+    await sw(wrapper).setValue('2')
+    await flushPromises()
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(push.mock.calls[0][0]).toBe('/graphs/2')
+    router.back()
+    await flushPromises()
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/graphs/1')
+    expect(g.getGraph).toHaveBeenLastCalledWith(1)
+    expect(wrapper.get('h1').text()).toBe('中醫 概念圖')
+    expect(wrapper.get('[data-testid="graph-title"]').text()).toBe('古中醫 體質自療師')
+    expect((sw(wrapper).element as HTMLSelectElement).value).toBe('1')
+  })
+
+  it('舊網址 /categories/1/graph?concept=zx 進入:網址為 /graphs/1?concept=zx、中心為澤瀉', async () => {
+    const { wrapper, router } = await mountAt('/categories/1/graph?concept=zx')
+    expect(router.currentRoute.value.fullPath).toBe('/graphs/1?concept=zx')
+    expect(centerLabel(wrapper)).toBe('澤瀉')
   })
 })

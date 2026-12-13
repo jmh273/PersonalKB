@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { deleteGraph, getGraph, importGraph } from '../../src/services/graph'
+import { deleteGraph, getGraph, importGraph, listGraphs } from '../../src/services/graph'
 
 type Call = [string, RequestInit]
 
@@ -63,6 +63,26 @@ describe('services/graph 路徑與方法', () => {
     const [url, init] = call(f)
     expect(url).toBe('/api/v1/categories/3/graph')
     expect(init.method).toBe('DELETE')
+  })
+})
+
+describe('services/graph 列表(concept-graph-section)', () => {
+  it('listGraphs:GET /api/v1/graphs/、回傳原樣', async () => {
+    const body = [
+      { category_id: 1, category_name: '中醫', status: 'ok', error: null, title: '古中醫', concepts: 5, relations: 3, groups: 1, updated_at: '2026-12-01T01:02:03+00:00' },
+      { category_id: 2, category_name: '會議', status: 'error', error: '概念圖檔無法讀取:x', title: null, concepts: null, relations: null, groups: null, updated_at: null },
+    ]
+    const f = stubFetch(200, body)
+    const result = await listGraphs()
+    const [url, init] = call(f)
+    expect(url).toBe('/api/v1/graphs/')
+    expect(init?.method ?? 'GET').toBe('GET')
+    expect(result).toEqual(body)
+  })
+
+  it('非 2xx 時錯誤訊息是後端 detail', async () => {
+    stubFetch(503, { detail: '知識庫位置無效' })
+    await expect(listGraphs()).rejects.toThrow('知識庫位置無效')
   })
 })
 

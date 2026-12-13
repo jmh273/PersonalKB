@@ -70,3 +70,17 @@ class GraphImportResult(BaseModel):
     relations: int
     groups: int
     unmatched: GraphUnmatched
+
+
+class GraphSummary(BaseModel):
+    """概念圖列表的一筆(concept-graph-section D3)。`status="error"` 時 title 與三個數都是 None。"""
+
+    category_id: int
+    category_name: str
+    status: Literal["ok", "error"]
+    error: str | None
+    title: str | None
+    concepts: int | None
+    relations: int | None
+    groups: int | None
+    updated_at: str | None

@@ -241,7 +241,7 @@ async def test_delete_of_an_empty_category_with_a_graph_is_blocked_and_names_the
     await _put_graph(client, category_id)
     response = await client.delete(f"{URL}{category_id}")
     assert response.status_code == 409
-    assert response.json()["detail"] == "分類「中醫」有概念圖,請先刪除概念圖"
+    assert response.json()["detail"] == "分類「中醫」有概念圖,請先到「概念圖」頁刪除概念圖"
     assert (kb_dir / "中醫" / ".pkb-graph.json").read_bytes() == GRAPH_BYTES
     assert (await client.get(f"{URL}{category_id}")).status_code == 200
     # 先刪概念圖就能刪分類

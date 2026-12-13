@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.routers._errors import to_http
-from app.schemas.graph import ConceptGraphRead, GraphImportResult
+from app.schemas.graph import ConceptGraphRead, GraphImportResult, GraphSummary
 from app.services.graph import format as graph_format
 from app.services.graph import store
 from app.services.library.errors import LibraryError
@@ -16,6 +16,7 @@ from app.services.library.kb_files import KbFileError
 from app.services.library.kb_location import KbLocationError
 
 router = APIRouter(prefix="/categories", tags=["graph"])
+graphs_router = APIRouter(prefix="/graphs", tags=["graph"])
 
 _HANDLED = (LibraryError, KbFileError, KbLocationError)
 NOT_JSON = "概念圖檔必須是 JSON"
@@ -59,3 +60,11 @@ async def delete_graph(category_id: int, db: AsyncSession = Depends(get_db)) -> 
     except _HANDLED as exc:
         raise to_http(exc) from exc
     return Response(status_code=204)
+
+
+@graphs_router.get("/", response_model=list[GraphSummary])
+async def list_graphs(db: AsyncSession = Depends(get_db)) -> list[GraphSummary]:
+    try:
+        return await store.list_graphs(db)
+    except _HANDLED as exc:
+        raise to_http(exc) from exc

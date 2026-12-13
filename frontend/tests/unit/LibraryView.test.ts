@@ -362,14 +362,33 @@ describe('LibraryView 概念圖入口(knowledge-graph)', () => {
     return wrapper
   }
 
-  it('選到有概念圖的分類:「匯入文件」之後有「概念圖」,連到 /categories/1/graph', async () => {
+  it('選到有概念圖的分類:「匯入知識圖譜」之後有「概念圖」,連到 /graphs/1', async () => {
     const wrapper = await mountWithGraph(true, '/?category=1')
     const link = wrapper.get('[data-testid="concept-graph-link"]')
     expect(link.text()).toBe('概念圖')
-    expect(link.attributes('href')).toBe('/categories/1/graph')
+    expect(link.attributes('href')).toBe('/graphs/1')
     const head = wrapper.get('.list-head').element
     const order = [...head.querySelectorAll('[data-testid]')].map((e) => e.getAttribute('data-testid'))
-    expect(order.indexOf('concept-graph-link')).toBe(order.indexOf('import-documents-link') + 1)
+    expect(order.indexOf('concept-graph-link')).toBe(order.indexOf('import-graph-link') + 1)
+  })
+
+  it('全部時 import-graph-link 連 /import/graph;選「中醫」時連 /import/graph?category=1', async () => {
+    const all = await mountWithGraph(false, '/')
+    const linkAll = all.get('[data-testid="import-graph-link"]')
+    expect(linkAll.text()).toBe('匯入知識圖譜')
+    expect(linkAll.attributes('href')).toBe('/import/graph')
+    const tcm = await mountWithGraph(false, '/?category=1')
+    expect(tcm.get('[data-testid="import-graph-link"]').attributes('href')).toBe('/import/graph?category=1')
+  })
+
+  it('標題列入口順序為匯入錄音、匯入文件、匯入知識圖譜、概念圖', async () => {
+    const wrapper = await mountWithGraph(true, '/?category=1')
+    const head = wrapper.get('.list-head').element
+    const order = [...head.querySelectorAll('[data-testid]')].map((e) => e.getAttribute('data-testid'))
+    const entries = order.filter((id) =>
+      ['import-link', 'import-documents-link', 'import-graph-link', 'concept-graph-link'].includes(id ?? ''),
+    )
+    expect(entries).toEqual(['import-link', 'import-documents-link', 'import-graph-link', 'concept-graph-link'])
   })
 
   it('選到沒有概念圖的分類 → 沒有「概念圖」', async () => {
