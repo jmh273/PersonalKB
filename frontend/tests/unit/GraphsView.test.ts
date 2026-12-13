@@ -55,10 +55,13 @@ const BAD: GraphSummary = {
   updated_at: AT,
 }
 
+let lastRouter: ReturnType<typeof createAppRouter>
+
 async function mountView() {
   const pinia = createPinia()
   setActivePinia(pinia)
   const router = createAppRouter(createMemoryHistory())
+  lastRouter = router
   await router.push('/graphs')
   await router.isReady()
   const wrapper = mount(GraphsView, { global: { plugins: [pinia, router] } })
@@ -115,8 +118,10 @@ describe('列表', () => {
     const w = await mountView()
     expect(w.get('[data-testid="graph-view-1"]').attributes('href')).toBe('/graphs/1')
     expect(w.get('[data-testid="graph-view-1"]').text()).toBe('檢視')
+    await w.get('[data-testid="graph-menu-2"]').trigger('click')
     expect(w.get('[data-testid="graph-reimport-2"]').attributes('href')).toBe('/import/graph?category=2')
     expect(w.get('[data-testid="graph-reimport-2"]').text()).toBe('重新匯入')
+    await w.get('[data-testid="graph-menu-1"]').trigger('click')
     expect(w.get('[data-testid="graph-delete-1"]').text()).toBe('刪除')
   })
 
@@ -129,6 +134,7 @@ describe('列表', () => {
     expect(r.text()).toContain('講座')
     expect(r.findAll('td').filter((td) => td.text() === '—').length).toBeGreaterThanOrEqual(2)
     expect(w.find('[data-testid="graph-view-3"]').exists()).toBe(false)
+    await w.get('[data-testid="graph-menu-3"]').trigger('click')
     expect(w.get('[data-testid="graph-reimport-3"]').attributes('href')).toBe('/import/graph?category=3')
     expect(w.find('[data-testid="graph-delete-3"]').exists()).toBe(true)
     // 另一列不受影響
@@ -173,6 +179,7 @@ describe('空狀態、載入與錯誤', () => {
 describe('刪除', () => {
   it('確認句「刪除分類「會議」的概念圖?」;取消不呼叫 deleteGraph', async () => {
     const w = await mountView()
+    await w.get('[data-testid="graph-menu-2"]').trigger('click')
     await w.get('[data-testid="graph-delete-2"]').trigger('click')
     expect(w.get('[data-testid="confirm-target"]').text()).toBe('刪除分類「會議」的概念圖?')
     expect(w.get('[data-testid="confirm-ok"]').text()).toBe('刪除')
@@ -183,6 +190,7 @@ describe('刪除', () => {
 
   it('沒按確認前不呼叫 deleteGraph', async () => {
     const w = await mountView()
+    await w.get('[data-testid="graph-menu-2"]').trigger('click')
     await w.get('[data-testid="graph-delete-2"]').trigger('click')
     expect(g.deleteGraph).not.toHaveBeenCalled()
   })
@@ -192,6 +200,7 @@ describe('刪除', () => {
     g.listGraphs.mockResolvedValue([OK_TCM])
     const listCalls = g.listGraphs.mock.calls.length
     const catCalls = m.listCategories.mock.calls.length
+    await w.get('[data-testid="graph-menu-2"]').trigger('click')
     await w.get('[data-testid="graph-delete-2"]').trigger('click')
     await w.get('[data-testid="confirm-ok"]').trigger('click')
     await flushPromises()
@@ -205,10 +214,87 @@ describe('刪除', () => {
   it('失敗 → 顯示原因,該列仍在', async () => {
     g.deleteGraph.mockRejectedValue(new Error('檔案被占用:.pkb-graph.json'))
     const w = await mountView()
+    await w.get('[data-testid="graph-menu-2"]').trigger('click')
     await w.get('[data-testid="graph-delete-2"]').trigger('click')
     await w.get('[data-testid="confirm-ok"]').trigger('click')
     await flushPromises()
     expect(w.get('[data-testid="error"]').text()).toBe('檔案被占用:.pkb-graph.json')
     expect(w.find('[data-testid="graph-row-2"]').exists()).toBe(true)
+  })
+})
+
+describe('列動作選單', () => {
+  const menu = (w: W, id: number) => w.get(`[data-testid="graph-menu-${id}"]`)
+
+  it('(a) 預設收起:每列有「⋯」、沒有「重新匯入」「刪除」,「檢視」仍在列上', async () => {
+    g.listGraphs.mockResolvedValue([OK_TCM, OK_MEETING, BAD])
+    const w = await mountView()
+    for (const id of [1, 2, 3]) {
+      expect(menu(w, id).text()).toBe('⋯')
+      expect(menu(w, id).attributes('aria-expanded')).toBe('false')
+    }
+    expect(w.findAll('[data-testid^="graph-reimport-"]')).toHaveLength(0)
+    expect(w.findAll('[data-testid^="graph-delete-"]')).toHaveLength(0)
+    expect(w.find('[data-testid="graph-view-1"]').exists()).toBe(true)
+    expect(w.find('[data-testid="graph-view-2"]').exists()).toBe(true)
+  })
+
+  it('(b) 打開才看得到:只有該列出現「重新匯入」「刪除」', async () => {
+    const w = await mountView()
+    await menu(w, 1).trigger('click')
+    expect(w.get('[data-testid="graph-reimport-1"]').text()).toBe('重新匯入')
+    expect(w.get('[data-testid="graph-reimport-1"]').attributes('href')).toBe('/import/graph?category=1')
+    expect(w.get('[data-testid="graph-delete-1"]').text()).toBe('刪除')
+    expect(menu(w, 1).attributes('aria-expanded')).toBe('true')
+    expect(w.find('[data-testid="graph-reimport-2"]').exists()).toBe(false)
+    expect(w.find('[data-testid="graph-delete-2"]').exists()).toBe(false)
+  })
+
+  it('(c) 再按一次收起', async () => {
+    const w = await mountView()
+    await menu(w, 1).trigger('click')
+    await menu(w, 1).trigger('click')
+    expect(w.find('[data-testid="graph-reimport-1"]').exists()).toBe(false)
+    expect(w.find('[data-testid="graph-delete-1"]').exists()).toBe(false)
+    expect(menu(w, 1).attributes('aria-expanded')).toBe('false')
+  })
+
+  it('(d) 同時只開一列', async () => {
+    const w = await mountView()
+    await menu(w, 1).trigger('click')
+    await menu(w, 2).trigger('click')
+    expect(w.find('[data-testid="graph-reimport-1"]').exists()).toBe(false)
+    expect(w.find('[data-testid="graph-reimport-2"]').exists()).toBe(true)
+  })
+
+  it('(e) 點「刪除」先關選單;取消後仍收起、不呼叫 deleteGraph', async () => {
+    const w = await mountView()
+    await menu(w, 2).trigger('click')
+    await w.get('[data-testid="graph-delete-2"]').trigger('click')
+    expect(w.get('[data-testid="confirm-target"]').text()).toBe('刪除分類「會議」的概念圖?')
+    expect(w.find('[data-testid="graph-delete-2"]').exists()).toBe(false)
+    expect(w.find('[data-testid="graph-reimport-2"]').exists()).toBe(false)
+    await w.get('[data-testid="confirm-cancel"]').trigger('click')
+    expect(w.find('[data-testid="graph-delete-2"]').exists()).toBe(false)
+    expect(w.find('[data-testid="graph-reimport-2"]').exists()).toBe(false)
+    expect(g.deleteGraph).not.toHaveBeenCalled()
+  })
+
+  it('(f) 點「重新匯入」先關選單並導向 /import/graph?category=2', async () => {
+    const w = await mountView()
+    await menu(w, 2).trigger('click')
+    await w.get('[data-testid="graph-reimport-2"]').trigger('click')
+    await flushPromises()
+    expect(lastRouter.currentRoute.value.fullPath).toBe('/import/graph?category=2')
+    expect(w.find('[data-testid="graph-reimport-2"]').exists()).toBe(false)
+  })
+
+  it('(g) 無法讀取的列也有選單:重新匯入、刪除,沒有檢視', async () => {
+    g.listGraphs.mockResolvedValue([OK_TCM, BAD])
+    const w = await mountView()
+    await menu(w, 3).trigger('click')
+    expect(w.get('[data-testid="graph-reimport-3"]').attributes('href')).toBe('/import/graph?category=3')
+    expect(w.find('[data-testid="graph-delete-3"]').exists()).toBe(true)
+    expect(w.find('[data-testid="graph-view-3"]').exists()).toBe(false)
   })
 })

@@ -13,6 +13,17 @@ const loading = ref(true)
 const error = ref('')
 const listFailed = ref(false)
 const pendingDelete = ref<GraphSummary | null>(null)
+// 列動作選單(graph-row-menu):以 category_id 為鍵,同時只開一列
+const openMenuId = ref<number | null>(null)
+
+function toggleMenu(id: number): void {
+  openMenuId.value = openMenuId.value === id ? null : id
+}
+
+function askDelete(target: GraphSummary): void {
+  openMenuId.value = null
+  pendingDelete.value = target
+}
 
 function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
@@ -103,15 +114,29 @@ async function confirmDelete(): Promise<void> {
                   :data-testid="`graph-view-${g.category_id}`"
                   >檢視</RouterLink
                 >
-                <RouterLink
-                  :to="{ path: '/import/graph', query: { category: String(g.category_id) } }"
-                  class="button"
-                  :data-testid="`graph-reimport-${g.category_id}`"
-                  >重新匯入</RouterLink
-                >
-                <button type="button" :data-testid="`graph-delete-${g.category_id}`" @click="pendingDelete = g">
-                  刪除
-                </button>
+                <span class="menu">
+                  <button
+                    type="button"
+                    aria-label="更多動作"
+                    :aria-expanded="openMenuId === g.category_id"
+                    :data-testid="`graph-menu-${g.category_id}`"
+                    @click="toggleMenu(g.category_id)"
+                  >
+                    &#8943;
+                  </button>
+                  <div v-if="openMenuId === g.category_id" class="menu-body">
+                    <RouterLink
+                      :to="{ path: '/import/graph', query: { category: String(g.category_id) } }"
+                      class="button"
+                      :data-testid="`graph-reimport-${g.category_id}`"
+                      @click="openMenuId = null"
+                      >重新匯入</RouterLink
+                    >
+                    <button type="button" :data-testid="`graph-delete-${g.category_id}`" @click="askDelete(g)">
+                      刪除
+                    </button>
+                  </div>
+                </span>
               </td>
             </tr>
           </tbody>
@@ -165,7 +190,23 @@ th {
 .actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-start;
   gap: 0.5rem;
   white-space: nowrap;
+}
+/* 選單在格內往下展開,不用絕對定位:.table-wrap 允許橫向捲動,絕對定位的內容會被它裁切 */
+.menu {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.menu-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.4rem;
+  background: #fff;
+  border: 1px solid #d8dee4;
+  border-radius: 6px;
 }
 </style>

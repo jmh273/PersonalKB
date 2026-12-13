@@ -3,6 +3,7 @@
 // 它讀原始碼文字、不在 import graph 上,`vitest related` 不會選到它,動到這十一個檔就要另外跑它。
 // concept-graph-section 追加:概念圖七個 testid 自 CategoryManager 移除(D9),新增 Breadcrumb、ConceptGraphView、GraphsView、GraphImportView 條目與反向案例。
 // knowledge-graph 追加:LibraryView 的 concept-graph-link 與 CategoryManager 的 graph-* 概念圖動作 testid(只增不減)。
+// graph-row-menu 追加:GraphsView 的 graph-menu-<id>(只增不減)。
 // 另有反向案例:匯入頁與資料頁的 CategoryList 的原始碼不得再含 new-category / addCategory,
 // 證明「臨時新增分類」功能是真的移除,而不是剛好沒被掃到。
 import { readFileSync } from 'node:fs'
@@ -81,6 +82,7 @@ const cases: Record<string, string[]> = {
     ':data-testid="`graph-reimport-${g.category_id}`"',
     ':data-testid="`graph-delete-${g.category_id}`"',
     ':data-testid="`graph-status-${g.category_id}`"',
+    ':data-testid="`graph-menu-${g.category_id}`"',
   ],
   'views/GraphImportView.vue': ids([
     'page-title',
