@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { deleteGraph, listGraphs } from '../services/graph'
 import type { GraphSummary } from '../services/graph'
@@ -8,6 +9,7 @@ import { formatTurnTime } from '../utils/conversation'
 
 // 概念圖首頁(concept-graph-section D4):列出所有有概念圖的分類。
 const store = useLibraryStore()
+const router = useRouter()
 const graphs = ref<GraphSummary[]>([])
 const loading = ref(true)
 const error = ref('')
@@ -18,6 +20,13 @@ const openMenuId = ref<number | null>(null)
 
 function toggleMenu(id: number): void {
   openMenuId.value = openMenuId.value === id ? null : id
+}
+
+// 整列點擊:可讀的列點任何位置都前往該概念圖;讀不到的列不動作;點在連結上交給連結自己導航
+function openRow(g: GraphSummary, e: MouseEvent): void {
+  if (g.status !== 'ok') return
+  if ((e.target as Element | null)?.closest('a')) return
+  void router.push(`/graphs/${g.category_id}`)
 }
 
 function askDelete(target: GraphSummary): void {
@@ -93,8 +102,22 @@ async function confirmDelete(): Promise<void> {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="g in graphs" :key="g.category_id" :data-testid="`graph-row-${g.category_id}`">
-              <td>{{ g.category_name }}</td>
+            <tr
+              v-for="g in graphs"
+              :key="g.category_id"
+              :class="{ clickable: g.status === 'ok' }"
+              :data-testid="`graph-row-${g.category_id}`"
+              @click="openRow(g, $event)"
+            >
+              <td>
+                <RouterLink
+                  v-if="g.status === 'ok'"
+                  :to="`/graphs/${g.category_id}`"
+                  :data-testid="`graph-view-${g.category_id}`"
+                  >{{ g.category_name }}</RouterLink
+                >
+                <template v-else>{{ g.category_name }}</template>
+              </td>
               <template v-if="g.status === 'ok'">
                 <td>{{ g.title ?? '(沒有標題)' }}</td>
                 <td>{{ g.concepts }}</td>
@@ -107,14 +130,7 @@ async function confirmDelete(): Promise<void> {
               </template>
               <td>{{ timeText(g.updated_at) }}</td>
               <td class="actions">
-                <RouterLink
-                  v-if="g.status === 'ok'"
-                  :to="`/graphs/${g.category_id}`"
-                  class="button"
-                  :data-testid="`graph-view-${g.category_id}`"
-                  >檢視</RouterLink
-                >
-                <span class="menu">
+                <span class="menu" @click.stop>
                   <button
                     type="button"
                     aria-label="更多動作"
@@ -193,6 +209,13 @@ th {
   align-items: flex-start;
   gap: 0.5rem;
   white-space: nowrap;
+}
+/* 可讀的列整列可點:手指游標與滑過底色;讀不到的列沒有這個類別 */
+tr.clickable {
+  cursor: pointer;
+}
+tr.clickable:hover {
+  background: var(--bar);
 }
 /* 選單在格內往下展開,不用絕對定位:.table-wrap 允許橫向捲動,絕對定位的內容會被它裁切 */
 .menu {

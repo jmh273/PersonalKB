@@ -251,5 +251,13 @@ describe('概念圖首頁樣式宣告(concept-graph-section)', () => {
     }
     expect(src.length).toBeGreaterThan(500)
   })
+
+  it('GraphsView.vue 可點列有手指游標(只掃原始碼)', () => {
+    expect(read('views/GraphsView.vue')).toMatch(/tr\.clickable\s*\{[^}]*cursor:\s*pointer/)
+  })
+
+  it('GraphsView.vue 可點列滑過有底色(只掃原始碼)', () => {
+    expect(read('views/GraphsView.vue')).toMatch(/tr\.clickable:hover\s*\{[^}]*background:\s*var\(--bar\)/)
+  })
 })
 

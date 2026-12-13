@@ -114,10 +114,10 @@ describe('列表', () => {
     expect(w.findAll('[data-testid^="graph-row-"]')).toHaveLength(2)
   })
 
-  it('「檢視」連 /graphs/<id>、「重新匯入」連 /import/graph?category=<id>、有「刪除」', async () => {
+  it('分類連結連 /graphs/<id>、「重新匯入」連 /import/graph?category=<id>、有「刪除」', async () => {
     const w = await mountView()
     expect(w.get('[data-testid="graph-view-1"]').attributes('href')).toBe('/graphs/1')
-    expect(w.get('[data-testid="graph-view-1"]').text()).toBe('檢視')
+    expect(w.get('[data-testid="graph-view-1"]').text()).toBe('中醫')
     await w.get('[data-testid="graph-menu-2"]').trigger('click')
     expect(w.get('[data-testid="graph-reimport-2"]').attributes('href')).toBe('/import/graph?category=2')
     expect(w.get('[data-testid="graph-reimport-2"]').text()).toBe('重新匯入')
@@ -125,7 +125,7 @@ describe('列表', () => {
     expect(w.get('[data-testid="graph-delete-1"]').text()).toBe('刪除')
   })
 
-  it('error 列:顯示原因、數字「—」、沒有「檢視」、有「重新匯入」「刪除」', async () => {
+  it('error 列:顯示原因、數字「—」、分類名不是連結、有「重新匯入」「刪除」', async () => {
     g.listGraphs.mockResolvedValue([OK_TCM, BAD])
     const w = await mountView()
     expect(w.get('[data-testid="graph-status-3"]').text()).toBe('概念圖檔無法讀取:不是合法的 JSON')
@@ -226,7 +226,7 @@ describe('刪除', () => {
 describe('列動作選單', () => {
   const menu = (w: W, id: number) => w.get(`[data-testid="graph-menu-${id}"]`)
 
-  it('(a) 預設收起:每列有「⋯」、沒有「重新匯入」「刪除」,「檢視」仍在列上', async () => {
+  it('(a) 預設收起:每列有「⋯」、沒有「重新匯入」「刪除」,分類連結仍在列上', async () => {
     g.listGraphs.mockResolvedValue([OK_TCM, OK_MEETING, BAD])
     const w = await mountView()
     for (const id of [1, 2, 3]) {
@@ -289,12 +289,105 @@ describe('列動作選單', () => {
     expect(w.find('[data-testid="graph-reimport-2"]').exists()).toBe(false)
   })
 
-  it('(g) 無法讀取的列也有選單:重新匯入、刪除,沒有檢視', async () => {
+  it('(g) 無法讀取的列也有選單:重新匯入、刪除,分類名不是連結', async () => {
     g.listGraphs.mockResolvedValue([OK_TCM, BAD])
     const w = await mountView()
     await menu(w, 3).trigger('click')
     expect(w.get('[data-testid="graph-reimport-3"]').attributes('href')).toBe('/import/graph?category=3')
     expect(w.find('[data-testid="graph-delete-3"]').exists()).toBe(true)
     expect(w.find('[data-testid="graph-view-3"]').exists()).toBe(false)
+  })
+})
+
+describe('整列點擊', () => {
+  const menu = (w: W, id: number) => w.get(`[data-testid="graph-menu-${id}"]`)
+  const path = () => lastRouter.currentRoute.value.fullPath
+
+  it('(h) 點非連結格(概念數那一格)前往 /graphs/1,push 1 次', async () => {
+    const w = await mountView()
+    const spy = vi.spyOn(lastRouter, 'push')
+    await row(w, 1).findAll('td')[2].trigger('click')
+    await flushPromises()
+    expect(path()).toBe('/graphs/1')
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(spy).toHaveBeenCalledWith('/graphs/1')
+  })
+
+  it('(i) 點動作格本身的空白前往 /graphs/2', async () => {
+    const w = await mountView()
+    await row(w, 2).get('td.actions').trigger('click')
+    await flushPromises()
+    expect(path()).toBe('/graphs/2')
+  })
+
+  it('(j) 分類連結是 a、文字「中醫」、href /graphs/1;點它只 push 1 次', async () => {
+    const w = await mountView()
+    const link = w.get('[data-testid="graph-view-1"]')
+    expect(link.element.tagName).toBe('A')
+    expect(link.text()).toBe('中醫')
+    expect(link.attributes('href')).toBe('/graphs/1')
+    const spy = vi.spyOn(lastRouter, 'push')
+    await link.trigger('click')
+    await flushPromises()
+    expect(path()).toBe('/graphs/1')
+    expect(spy).toHaveBeenCalledTimes(1)
+  })
+
+  it('(k) 錯誤列不前往、分類名是純文字、沒有 clickable 類別', async () => {
+    g.listGraphs.mockResolvedValue([OK_TCM, BAD])
+    const w = await mountView()
+    const spy = vi.spyOn(lastRouter, 'push')
+    const r = row(w, 3)
+    const tds = r.findAll('td')
+    expect(tds[0].find('a').exists()).toBe(false)
+    expect(tds[0].text()).toBe('講座')
+    await tds[0].trigger('click')
+    await tds[2].trigger('click')
+    await flushPromises()
+    expect(path()).toBe('/graphs')
+    expect(spy).toHaveBeenCalledTimes(0)
+    expect(r.classes()).not.toContain('clickable')
+    expect(row(w, 1).classes()).toContain('clickable')
+  })
+
+  it('(l) 點「⋯」與選單本體不前往,選單打開', async () => {
+    const w = await mountView()
+    const spy = vi.spyOn(lastRouter, 'push')
+    await menu(w, 1).trigger('click')
+    await flushPromises()
+    expect(path()).toBe('/graphs')
+    expect(spy).toHaveBeenCalledTimes(0)
+    expect(w.find('[data-testid="graph-reimport-1"]').exists()).toBe(true)
+    await row(w, 1).get('.menu-body').trigger('click')
+    await flushPromises()
+    expect(path()).toBe('/graphs')
+    expect(spy).toHaveBeenCalledTimes(0)
+  })
+
+  it('(m) 點「刪除」開確認,不前往', async () => {
+    const w = await mountView()
+    const spy = vi.spyOn(lastRouter, 'push')
+    await menu(w, 1).trigger('click')
+    await w.get('[data-testid="graph-delete-1"]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="confirm-target"]').text()).toBe('刪除分類「中醫」的概念圖?')
+    expect(path()).toBe('/graphs')
+    expect(spy).toHaveBeenCalledTimes(0)
+  })
+
+  it('(n) 點「重新匯入」只導向匯入頁,push 1 次', async () => {
+    const w = await mountView()
+    const spy = vi.spyOn(lastRouter, 'push')
+    await menu(w, 2).trigger('click')
+    await w.get('[data-testid="graph-reimport-2"]').trigger('click')
+    await flushPromises()
+    expect(path()).toBe('/import/graph?category=2')
+    expect(spy).toHaveBeenCalledTimes(1)
+  })
+
+  it('(o) 沒有「檢視」按鈕:表格文字不含「檢視」,動作格內沒有 a', async () => {
+    const w = await mountView()
+    expect(w.get('[data-testid="graphs-table"]').text()).not.toContain('檢視')
+    expect(row(w, 1).get('td.actions').find('a').exists()).toBe(false)
   })
 })
