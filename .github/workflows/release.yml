@@ -121,7 +121,7 @@ jobs:
           name: windows-zip
           path: dist/PersonalKB-*-windows-x64.zip
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
 
 
   publish:
