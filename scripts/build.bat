@@ -30,15 +30,14 @@ if not defined VERSION (
 if "%VERSION:~0,1%"=="v" set "VERSION=%VERSION:~1%"
 echo Building PersonalKB version %VERSION%
 
-powershell -NoProfile -Command "[System.IO.File]::WriteAllText('backend\_version.txt', $env:VERSION, (New-Object System.Text.UTF8Encoding($false)))"
-if errorlevel 1 goto :failure
+powershell -NoProfile -Command "[System.IO.File]::WriteAllText('backend\_version.txt', $env:VERSION, (New-Object System.Text.UTF8Encoding($false)))" || goto :failure
 
-call npm ci --prefix frontend
-if errorlevel 1 goto :failure
+REM npm can exit with a NEGATIVE code (EPERM is -4048) and "if errorlevel 1" only sees 1 and above,
+REM so test for "not zero" with ||. Otherwise a failed install falls through to the next step.
+call npm ci --prefix frontend || goto :failure
 
 REM Use "npm run build" (type-check AND build), not "build-only": a type error MUST stop a release.
-call npm run build --prefix frontend
-if errorlevel 1 goto :failure
+call npm run build --prefix frontend || goto :failure
 
 if exist backend\static rmdir /s /q backend\static
 xcopy frontend\dist backend\static /E /I /Y >nul
@@ -72,8 +71,7 @@ if exist scripts\nas-update.ps1 (
     if errorlevel 1 goto :failure
 )
 
-powershell -NoProfile -Command "Compress-Archive -Path 'dist\PersonalKB\*' -DestinationPath 'dist\PersonalKB-v%VERSION%-windows-x64.zip' -Force"
-if errorlevel 1 goto :failure
+powershell -NoProfile -Command "Compress-Archive -Path 'dist\PersonalKB\*' -DestinationPath 'dist\PersonalKB-v%VERSION%-windows-x64.zip' -Force" || goto :failure
 
 echo Created dist\PersonalKB-v%VERSION%-windows-x64.zip
 popd

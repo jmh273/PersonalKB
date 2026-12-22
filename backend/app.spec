@@ -32,12 +32,14 @@ analysis = Analysis(
     # 並加一個在打包版上執行的自測旗標。
     hiddenimports=["app.main", "aiosqlite"]
     + collect_submodules("app")
-    + collect_submodules("alembic")
+    + collect_submodules("alembic", filter=lambda name: not name.startswith("alembic.testing"))
     + collect_submodules("uvicorn"),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # 只列「出現在產物裡就一定是誤收」的開發工具(型別檢查器與測試執行器)。
+    # 不要把執行期可能用到的套件放進來:開發模式正常,只有打包版會壞。
+    excludes=["mypy", "pytest", "_pytest"],
     noarchive=False,
 )
 pyz = PYZ(analysis.pure)
