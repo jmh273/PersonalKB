@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field
 from typing import Literal
 
+from app.services.documents.pdf_text import PageKind
+
 DocType = Literal["pdf", "docx", "txt", "md"]
 
 
@@ -14,6 +16,16 @@ class Line:
     text: str
     page: int | None = None
     heading_level: int | None = None
+
+
+@dataclass(frozen=True)
+class PdfPage:
+    """PDF 一頁的文字層讀取結果(pdf-ocr D2)。`lines` 保留原樣,判為 empty/garbled 的頁也一樣;要不要用看 `kind`。"""
+
+    lines: list[str]
+    kind: PageKind
+    has_image: bool
+    printed_page: int | None  # 頁尾單獨的數字;只記錄,正文不動
 
 
 @dataclass(frozen=True)

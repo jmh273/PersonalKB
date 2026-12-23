@@ -10,7 +10,9 @@ dependencies = [
     "httpx",
     "numpy>=2.4.6",
     "pdfminer-six==20260107",  # 釘死:升級 MUST 同時升 doc_segmenter.PDF_SEGMENTER 與 extract_pdf.PDFMINER_VERSION
+    "pillow==13.0.0",
     "pydantic-settings",
+    "pypdfium2==5.16.0",
     "python-docx>=1.2.0",
     "python-multipart",
     "sqlalchemy[asyncio]",
@@ -53,6 +55,10 @@ exclude = ["alembic/versions/"]
 
 [[tool.mypy.overrides]]
 module = "alembic.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "pypdfium2.*"
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

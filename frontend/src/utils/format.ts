@@ -23,3 +23,12 @@ export function formatMs(ms: number): string {
 export function formatMegabytes(bytes: number): string {
   return `${Math.round(bytes / 1048576)} MB`
 }
+
+const MAX_LISTED_PAGES = 10
+
+// 頁碼清單:超過 10 頁只列前 10 頁,寫「等共 N 頁」(與後端同一種寫法)。
+export function formatPageList(pages: number[]): string {
+  const listed = pages.slice(0, MAX_LISTED_PAGES).join('、')
+  const suffix = pages.length > MAX_LISTED_PAGES ? `等共 ${pages.length} 頁` : '頁'
+  return `第 ${listed} ${suffix}`
+}

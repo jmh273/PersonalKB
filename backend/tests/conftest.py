@@ -35,6 +35,7 @@ from app.models import (  # noqa: E402
     Segment,
 )
 from app.services.components import installer  # noqa: E402
+from app.services.documents.recognition import worker as recognition_worker  # noqa: E402
 from app.services.index import jobs, state  # noqa: E402
 from app.services.library import kb_location  # noqa: E402
 from app.services.ocr import service as ocr_service  # noqa: E402
@@ -141,3 +142,11 @@ async def clean_db() -> AsyncIterator[None]:
     await purge()
     state.reset_caches()
     ask_service.reset_caches()
+
+
+@pytest.fixture(autouse=True)
+def isolate_recognition() -> Iterator[None]:
+    """辨識工作的行程內狀態不跨測試(佇列、停下原因、使用中集合)。"""
+    recognition_worker.reset()
+    yield
+    recognition_worker.reset()

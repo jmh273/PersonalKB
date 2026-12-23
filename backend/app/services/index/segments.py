@@ -16,8 +16,9 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Category, Item, ItemIndex, Segment
-from app.services.documents.extract import extract_document
+from app.services.documents.item_document import LoadedDocument, document_fingerprint, load_document
 from app.services.documents.model import DocType, ExtractError
+from app.services.documents.recognition import plan, store
 from app.services.index import doc_segmenter
 from app.services.index.embed_text import text_sha256
 from app.services.index.segmenter import (
@@ -70,10 +71,11 @@ def source_fingerprint(item: Item) -> str:
     """錄音:`sha256("{txt_sha}|{srt_sha 或空字串}|{timed}")`,取自 item_files.sha256 與 items.timed。
 
     文件:`sha256("doc|{原檔 sha256}")`(切段器版本不在指紋裡,它由 `item_index.segmenter` 單獨比對)。
+    PDF 有已存文字(辨識或修正)時再接 `|pages|{content_sha256}`;沒有的維持原值,升級不讓既有項目過期。
     """
     if item.kind == "document":
-        raw = f"doc|{item.files[0].sha256 if item.files else ''}"
-        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        content = item.pdf.content_sha256 if item.pdf is not None else ""
+        return document_fingerprint(item.files[0].sha256 if item.files else "", content)
     shas = {f.role: f.sha256 for f in item.files}
     raw = f"{shas.get(ROLE_POLISHED_TXT, '')}|{shas.get(ROLE_POLISHED_SRT, '')}|{bool(item.timed)}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -88,25 +90,69 @@ async def _read(path_name: str, path: Path) -> bytes:
         raise SourceError(ERROR_SOURCE_UNREADABLE, f"無法讀取檔案 {path_name}:{exc.strerror or exc}") from exc
 
 
-async def _draft_document(item: Item, category_name: str) -> list[SegmentDraft]:
-    doc_type = item.doc_type
-    if doc_type is None or not item.files:
-        return []
-    path = layout.item_file_path(category_name, item.title, item.files[0].role)
-    raw = await _read(path.name, path)
+async def _load(db: AsyncSession, item: Item, path: Path) -> LoadedDocument:
     try:
-        extracted = await asyncio.to_thread(extract_document, raw, cast(DocType, doc_type))
+        return await load_document(db, item, path)
+    except FileNotFoundError as exc:
+        raise SourceError(ERROR_SOURCE_MISSING, f"找不到檔案:{path.name}") from exc
+    except OSError as exc:
+        raise SourceError(ERROR_SOURCE_UNREADABLE, f"無法讀取檔案 {path.name}:{exc.strerror or exc}") from exc
     except ExtractError as exc:
         raise SourceError(ERROR_SOURCE_UNREADABLE, f"{path.name}:{exc.reason}") from exc
-    return doc_segmenter.segment_document(extracted, doc_segmenter.DOC_TARGET_CHARS)
 
 
-async def draft_segments(item: Item, category_name: str) -> list[SegmentDraft]:
+class _ItemGone(Exception):
+    """建計畫期間項目被刪掉了。"""
+
+
+async def _plan_missing(db: AsyncSession, item: Item, path: Path) -> None:
+    """升級前匯入的 PDF 在新規則下一個可用的頁都沒有:建立計畫,讓掃描頁進辨識。
+
+    算計畫很慢且不持鎖,期間使用者可能已建立頁資料(儲存修正)、更新或刪除這筆:寫入前持 `pages_lock` 重查。
+    """
+    # 工作者引用索引工作、索引工作引用本模組:在這裡才匯入,避免循環
+    from app.services.documents.recognition.worker import enqueue as enqueue_recognition
+
+    item_id, file_sha256 = item.id, item.files[0].sha256
+    data = await _read(path.name, path)
+    try:
+        planned = await plan.plan_pages(data)
+    except ExtractError as exc:
+        raise SourceError(ERROR_SOURCE_UNREADABLE, f"{path.name}:{exc.reason}") from exc
+    async with store.pages_lock():
+        current = await db.get(Item, item_id, populate_existing=True)
+        if current is None:
+            raise _ItemGone
+        if (
+            await store.document(db, item_id) is not None
+            or not current.files
+            or current.files[0].sha256 != file_sha256
+        ):
+            return
+        # 記的是算計畫用的那份位元組,不是紀錄上的雜湊(兩者不同時頁資料仍說得出自己屬於哪個檔)
+        await plan.apply_plan(db, item_id, hashlib.sha256(data).hexdigest(), planned)
+        await db.commit()
+    enqueue_recognition(item_id)
+
+
+async def _draft_document(db: AsyncSession, item: Item, category_name: str) -> tuple[list[SegmentDraft], str]:
+    """段落草稿與「這些內容對應的指紋」。"""
+    if item.doc_type is None or not item.files:
+        return [], source_fingerprint(item)
+    path = layout.item_file_path(category_name, item.title, item.files[0].role)
+    loaded = await _load(db, item, path)
+    if item.doc_type == "pdf" and not loaded.planned and not loaded.extracted.lines:
+        await _plan_missing(db, item, path)
+    drafts = await asyncio.to_thread(doc_segmenter.segment_document, loaded.extracted, doc_segmenter.DOC_TARGET_CHARS)
+    return drafts, loaded.fingerprint
+
+
+async def draft_segments(db: AsyncSession, item: Item, category_name: str) -> tuple[list[SegmentDraft], str]:
     """錄音:讀 TXT(與 timed 項目的 SRT)切成段落草稿;文件:讀原檔抽取後切段。讀不到丟 SourceError(訊息含檔名)。"""
     if item.kind == "document":
-        return await _draft_document(item, category_name)
+        return await _draft_document(db, item, category_name)
     if item.kind != "recording":
-        return []
+        return [], source_fingerprint(item)
     txt_path = layout.item_file_path(category_name, item.title, ROLE_POLISHED_TXT)
     raw = await _read(txt_path.name, txt_path)
     try:
@@ -122,15 +168,19 @@ async def draft_segments(item: Item, category_name: str) -> list[SegmentDraft]:
         except (SourceError, transcripts.TranscriptError):
             cues = None  # 字幕壞了就當沒有時間對應,不讓索引失敗
     sentences = sentences_from_transcript(text, cues, bool(item.timed))
-    return segment(sentences, TARGET_CHARS, OVERLAP_SENTENCES)
+    return segment(sentences, TARGET_CHARS, OVERLAP_SENTENCES), source_fingerprint(item)
 
 
-def needs_resegment(item: Item, index_row: ItemIndex | None) -> bool:
+def _outdated(item: Item, index_row: ItemIndex | None, fingerprint: str) -> bool:
     return (
         index_row is None
         or index_row.segmenter != segmenter_of(item)
-        or index_row.source_sha256 != source_fingerprint(item)
+        or index_row.source_sha256 != fingerprint
     )
+
+
+def needs_resegment(item: Item, index_row: ItemIndex | None) -> bool:
+    return _outdated(item, index_row, source_fingerprint(item))
 
 
 Outcome = Literal["unchanged", "changed", "failed", "missing_item"]
@@ -157,7 +207,9 @@ async def _ensure_segments(db: AsyncSession, item_id: int, verify_source: bool) 
     category = await db.get(Category, item.category_id)
     category_name = category.name if category is not None else ""
     try:
-        drafts = await draft_segments(item, category_name)
+        drafts, fingerprint = await draft_segments(db, item, category_name)
+    except _ItemGone:
+        return "missing_item"
     except SourceError as exc:
         if index_row is None:
             index_row = ItemIndex(item_id=item_id, segmenter="", source_sha256="")
@@ -166,7 +218,7 @@ async def _ensure_segments(db: AsyncSession, item_id: int, verify_source: bool) 
         index_row.error_message = str(exc)
         await db.commit()
         return "failed"
-    if not needs_resegment(item, index_row):
+    if not _outdated(item, index_row, fingerprint):
         if index_row is not None and index_row.error_code in (ERROR_SOURCE_MISSING, ERROR_SOURCE_UNREADABLE):
             index_row.error_code = None
             index_row.error_message = None
@@ -196,7 +248,7 @@ async def _ensure_segments(db: AsyncSession, item_id: int, verify_source: bool) 
         index_row = ItemIndex(item_id=item_id, segmenter=segmenter_of(item), source_sha256="")
         db.add(index_row)
     index_row.segmenter = segmenter_of(item)
-    index_row.source_sha256 = source_fingerprint(item)
+    index_row.source_sha256 = fingerprint
     index_row.error_code = None
     index_row.error_message = None
     await db.commit()

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import CategoryList from '../components/CategoryList.vue'
 import ItemList from '../components/ItemList.vue'
+import { useRecognitionStatus } from '../composables/useRecognitionStatus'
 import { getIndexStatus, type IndexStatus } from '../services/indexing'
 import { useLibraryStore } from '../stores/library'
 
@@ -25,6 +26,7 @@ let timer: ReturnType<typeof setTimeout> | null = null
 
 // 有工作在跑時每 2 秒重讀一次;沒有就不輪詢。
 async function refreshIndex(): Promise<void> {
+  if (timer !== null) clearTimeout(timer)
   timer = null
   try {
     indexStatus.value = await getIndexStatus()
@@ -40,6 +42,17 @@ onBeforeUnmount(() => {
   if (timer !== null) clearTimeout(timer)
 })
 
+// 辨識結束的那一次重讀索引狀態,才接得上後面的「索引中」
+const {
+  items: recognition,
+  error: recognitionError,
+  refresh: refreshRecognition,
+} = useRecognitionStatus(() => void refreshIndex())
+
+async function refreshStatuses(): Promise<void> {
+  await Promise.all([refreshIndex(), refreshRecognition()])
+}
+
 function categoryFromRoute(): number | null {
   const raw = route.query.category
   const value = Array.isArray(raw) ? raw[0] : raw
@@ -51,7 +64,7 @@ function categoryFromRoute(): number | null {
 onMounted(async () => {
   store.currentCategoryId = categoryFromRoute()
   await store.load()
-  await refreshIndex()
+  await refreshStatuses()
 })
 
 // ?category= 與選取同步(瀏覽器上一頁也會走這裡)
@@ -119,7 +132,15 @@ function select(id: number | null): void {
       </div>
       <p v-if="store.error" class="error" data-testid="error">{{ store.error }}</p>
       <p v-if="indexError" class="error" data-testid="index-error">{{ indexError }}</p>
-      <ItemList :items="store.items" :index-states="indexStates" />
+      <p v-if="recognitionError" class="error" data-testid="recognition-error">
+        {{ recognitionError }}
+      </p>
+      <ItemList
+        :items="store.items"
+        :index-states="indexStates"
+        :recognition="recognition"
+        @changed="refreshStatuses"
+      />
     </section>
   </div>
 </template>

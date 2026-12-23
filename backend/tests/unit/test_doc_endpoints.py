@@ -7,6 +7,7 @@ from httpx import AsyncClient
 
 from tests.unit.doc_helpers import ITEMS, docx_bytes, import_doc, write_doc
 from tests.unit.pdf_fixture import ascii_pdf
+from tests.unit.recognition_helpers import add_pdf, mixed_pdf, set_page
 from tests.unit.vt_fixture import import_prefix, make_group, new_category
 
 
@@ -123,3 +124,21 @@ async def test_audio_and_transcript_endpoints_reject_documents(
     item_id = await import_doc(client, tmp_path / "src", "c.md", category)
     assert (await client.get(f"{ITEMS}{item_id}/audio")).status_code == 404
     assert (await client.get(f"{ITEMS}{item_id}/transcript")).status_code == 404
+
+
+async def test_document_of_a_mixed_pdf_numbers_lines_continuously_and_notes_unfinished_pages(
+    client: AsyncClient, kb_dir: Path
+) -> None:
+    """規格「混合型的行號」:第 1、2、4 頁各兩行,第 3 頁辨識出三行,第 5 頁修正成一行。"""
+    stored = await add_pdf(kb_dir, mixed_pdf())
+    url = f"{ITEMS}{stored.item_id}/document"
+    before = (await client.get(url)).json()
+    assert before["page_count"] == 5
+    assert before["pages"] == [{"page": n, "state": "pending", "reason": None} for n in (3, 5)]
+    await set_page(stored.item_id, 3, status="done", text="甲\n乙\n丙")
+    await set_page(stored.item_id, 5, status="done", text="修正一行", edited=True)
+    body = (await client.get(url)).json()
+    assert [(line["no"], line["page"]) for line in body["lines"]] == [
+        (1, 1), (2, 1), (3, 2), (4, 2), (5, 3), (6, 3), (7, 3), (8, 4), (9, 4), (10, 5)
+    ]
+    assert body["pages"] == []

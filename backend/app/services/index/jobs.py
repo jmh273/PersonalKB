@@ -29,6 +29,7 @@ from app.llm.pricing import EMBEDDING_DIMS, compute_cost
 from app.models import Item, ItemIndex
 from app.services import settings as settings_service
 from app.services import usage as usage_service
+from app.services.documents.recognition import active
 from app.services.index import segments as segments_service
 from app.services.index import state, vector_store
 from app.services.index.state import Analysis, SegmentInfo
@@ -95,8 +96,11 @@ def status() -> JobStatus:
 
 
 def queue_snapshot() -> tuple[set[int], set[int]]:
-    """(佇列中的項目, 正在處理的項目),給 `state.analyze` 判定 queued/running。"""
-    return set(_pending), set(_running)
+    """(佇列中的項目, 正在處理的項目),給 `state.analyze` 判定 queued/running。
+
+    辨識中的 PDF(使用中集合)也算排隊中:辨識結束後才索引。`is_running()` 不含它們。
+    """
+    return set(_pending) | active.snapshot(), set(_running)
 
 
 def _ensure_worker() -> None:
@@ -139,6 +143,7 @@ async def _work_loop() -> None:
         _rebuild_pending = False
         batch = set(await _all_item_ids()) if rebuilding else set(_pending)
         _pending.difference_update(batch)
+        batch -= active.snapshot()  # 辨識中的不切段、不算向量;它們離開時自己觸發
         _running.clear()
         _running.update(batch)
         try:
@@ -261,7 +266,7 @@ def _write(analysis: Analysis, targets: list[SegmentInfo], new_vectors: list[lis
 
 async def estimate() -> Estimate:
     """要算的段數、字元數、估計 token 與費用;只切段與數字元,不呼叫 Gemini。範圍 = 全部項目。"""
-    item_ids = await _all_item_ids()
+    item_ids = sorted(set(await _all_item_ids()) - active.snapshot())
     await _resegment(item_ids)
     async with async_session_factory() as db:
         analysis = await state.analyze(db)

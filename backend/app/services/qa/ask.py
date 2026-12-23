@@ -187,8 +187,10 @@ async def ask(
         await _raise_if_key_unusable(db)
         if any(i.state in ("running", "queued") for i in in_scope):
             raise AskUnavailableError("索引進行中,請稍候再問。")
+        if any(i.awaiting_text for i in in_scope):
+            raise AskUnavailableError("這些文件還沒有辨識出文字,請先完成 PDF 文字辨識。")
         raise AskUnavailableError(_unavailable_reason(analysis))
-    excluded = sum(1 for i in in_scope if i.state != "ready")
+    excluded = sum(1 for i in in_scope if i.state != "ready" or i.awaiting_text)
 
     # 範圍檢查已過才改寫:範圍內沒資料時連改寫的錢都不花。有前文才改寫,新對話第一題不改寫。
     rewritten = await rewrite.rewrite(gateway, history, question) if history else None

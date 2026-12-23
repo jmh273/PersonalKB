@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,9 +18,15 @@ import pytest
 from httpx import AsyncClient
 
 from app.database import async_session_factory
+from app.models import ItemIndex
+from app.services.documents.recognition import active
+from app.services.documents.recognition import worker as recognition_worker
 from app.services.index import jobs, state, vector_store
 from app.services.index.vector_store import VectorSet
+from tests.fakes.fake_ocr import FakeOcr, fake_pdf
 from tests.fakes.fake_transport import FakeTransport, hash_vector
+from tests.unit.recognition_helpers import TEXT_1, TEXT_2, add_pdf, mixed_pdf
+from tests.unit.scan_fixture import build_pdf
 from tests.unit.vt_fixture import aligned_cues, import_prefix, make_group, new_category
 
 KEY = "k" * 35 + "WXYZ"
@@ -247,3 +254,66 @@ async def test_a_failed_vector_write_fails_the_item_with_a_write_reason(client: 
     assert (entry["item_id"], entry["state"]) == (item_id, "failed")
     assert entry["reason"] and "寫入向量檔失敗" in entry["reason"]
     assert not (kb_dir / ".index" / "vectors").exists()
+
+
+# --- PDF 辨識與索引的時機(pdf-ocr D5) ---
+
+
+async def test_a_pdf_in_recognition_is_skipped_until_it_leaves(
+    client: AsyncClient, kb_dir: Path, fake_transport: FakeTransport
+) -> None:
+    await set_key(client)
+    recognising = await add_pdf(kb_dir, mixed_pdf(), "辨識中")
+    other = await add_pdf(kb_dir, build_pdf([TEXT_1]), "別份")
+    active.add(recognising.item_id)
+    jobs.kick([recognising.item_id, other.item_id])
+    await asyncio.wait_for(jobs.wait_idle(), 30)
+    assert await segment_ids_of(recognising.item_id) == set()
+    assert await segment_ids_of(other.item_id) != set()
+    assert not jobs.is_running()  # 使用中不算索引工作在跑:重算仍可按
+    assert recognising.item_id in jobs.queue_snapshot()[0]
+
+    estimate = await jobs.estimate()
+    assert estimate.segments == 0
+    jobs.rebuild()
+    await asyncio.wait_for(jobs.wait_idle(), 30)
+    assert await segment_ids_of(recognising.item_id) == set()
+
+    active.discard(recognising.item_id)
+    jobs.kick([recognising.item_id])
+    await asyncio.wait_for(jobs.wait_idle(), 30)
+    assert await segment_ids_of(recognising.item_id) != set()
+
+
+async def test_recognising_a_whole_document_embeds_once(
+    client: AsyncClient, kb_dir: Path, fake_transport: FakeTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await set_key(client)
+    FakeOcr(monkeypatch)
+    stored = await add_pdf(kb_dir, fake_pdf(3))
+    recognition_worker.enqueue(stored.item_id)
+    jobs.kick([stored.item_id])  # 匯入路由做的事
+    await asyncio.wait_for(recognition_worker.wait_idle(), 30)
+    await asyncio.wait_for(jobs.wait_idle(), 30)
+    await recognition_worker.stop()
+    assert len(fake_transport.embed_calls) == 1
+    assert await segment_ids_of(stored.item_id) != set()
+
+
+async def test_a_pdf_indexed_before_the_upgrade_costs_nothing(
+    client: AsyncClient, kb_dir: Path, fake_transport: FakeTransport
+) -> None:
+    await set_key(client)
+    stored = await add_pdf(kb_dir, build_pdf([TEXT_1, TEXT_2]), planned=False)  # 沒有任何頁資料 = 升級前
+    jobs.kick([stored.item_id])
+    await asyncio.wait_for(jobs.wait_idle(), 30)
+    async with async_session_factory() as db:
+        row = await db.get(ItemIndex, stored.item_id)
+    assert row is not None
+    assert row.source_sha256 == hashlib.sha256(f"doc|{hashlib.sha256(stored.data).hexdigest()}".encode()).hexdigest()
+    fake_transport.embed_calls.clear()
+    assert (await jobs.estimate()).segments == 0
+    jobs.kick([stored.item_id])
+    await asyncio.wait_for(jobs.wait_idle(), 30)
+    assert fake_transport.embed_calls == []
+    assert (await index_status(client))["items"] == []  # 只列有話要說的

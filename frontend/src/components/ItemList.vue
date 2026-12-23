@@ -1,18 +1,24 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { useSourceUpdate } from '../composables/useSourceUpdate'
 import { useLibraryStore } from '../stores/library'
 import type { Item } from '../services/api'
 import type { IndexItemState } from '../services/indexing'
+import { recognizeDocument, type RecognitionItem } from '../services/recognition'
 import { formatDate, formatDuration } from '../utils/format'
 import ConfirmDialog from './ConfirmDialog.vue'
+import RecognitionStatus from './RecognitionStatus.vue'
 
 withDefaults(
   defineProps<{
     items: Item[]
     indexStates?: Record<number, { state: IndexItemState; reason: string | null }>
+    recognition?: Record<number, RecognitionItem>
   }>(),
-  { indexStates: () => ({}) },
+  { indexStates: () => ({}), recognition: () => ({}) },
 )
+// 更新或重試之後,辨識與索引狀態都要重讀
+const emit = defineEmits<{ changed: [] }>()
 
 // ready 的項目不在索引狀態裡,所以不會有任何標記
 function indexLabel(state: IndexItemState, reason: string | null): string {
@@ -24,7 +30,19 @@ function indexLabel(state: IndexItemState, reason: string | null): string {
 const store = useLibraryStore()
 const openMenuId = ref<number | null>(null)
 const pendingDelete = ref<Item | null>(null)
-const pendingUpdate = ref<Item | null>(null)
+const {
+  pending: pendingUpdate,
+  checking,
+  ask: askSourceUpdate,
+  confirm: confirmUpdate,
+  cancel: cancelUpdate,
+} = useSourceUpdate(
+  async (id, lost) => {
+    await store.updateItem(id, lost)
+    emit('changed')
+  },
+  (message) => (store.error = message),
+)
 
 function toggleMenu(id: number): void {
   openMenuId.value = openMenuId.value === id ? null : id
@@ -45,20 +63,28 @@ async function confirmDelete(): Promise<void> {
   if (target) await store.removeItem(target.id)
 }
 
-async function confirmUpdate(): Promise<void> {
-  const target = pendingUpdate.value
-  pendingUpdate.value = null
-  if (target) await store.updateItem(target.id)
-}
-
 function askDelete(item: Item): void {
   openMenuId.value = null
   pendingDelete.value = item
 }
 
-function askUpdate(item: Item): void {
+async function askUpdate(item: Item): Promise<void> {
+  // 比對中讓選單留著,看得到進度
+  const asked = askSourceUpdate(item.id, item.title, item.edited_pages)
+  if (checking.value === null) openMenuId.value = null
+  await asked
+  if (openMenuId.value === item.id) openMenuId.value = null
+}
+
+async function retry(item: Item): Promise<void> {
   openMenuId.value = null
-  pendingUpdate.value = item
+  try {
+    await recognizeDocument(item.id, 'failed')
+    store.error = ''
+  } catch (e) {
+    store.error = e instanceof Error ? e.message : String(e)
+  }
+  emit('changed')
 }
 </script>
 
@@ -84,7 +110,9 @@ function askUpdate(item: Item): void {
         >沒有時間對應</span
       >
       <span v-if="item.source_changed" class="tag" data-testid="tag-source-changed">來源已更新</span>
-      <span v-if="indexStates[item.id]" class="tag" data-testid="tag-index">{{
+      <RecognitionStatus v-if="recognition[item.id]" :entry="recognition[item.id]!" />
+      <!-- 同一筆有辨識狀態時不顯示索引標記 -->
+      <span v-else-if="indexStates[item.id]" class="tag" data-testid="tag-index">{{
         indexLabel(indexStates[item.id]!.state, indexStates[item.id]!.reason)
       }}</span>
       <span class="menu">
@@ -106,9 +134,18 @@ function askUpdate(item: Item): void {
             v-if="item.source_changed"
             type="button"
             :data-testid="`item-update-${item.id}`"
+            :disabled="checking === item.id"
             @click="askUpdate(item)"
           >
-            更新
+            {{ checking === item.id ? '比對中…' : '更新' }}
+          </button>
+          <button
+            v-if="['failed', 'stopped'].includes(recognition[item.id]?.state ?? '')"
+            type="button"
+            :data-testid="`item-retry-${item.id}`"
+            @click="retry(item)"
+          >
+            重試辨識
           </button>
           <button type="button" :data-testid="`item-delete-${item.id}`" @click="askDelete(item)">
             刪除
@@ -126,10 +163,10 @@ function askUpdate(item: Item): void {
   />
   <ConfirmDialog
     v-if="pendingUpdate"
-    :target="pendingUpdate.title"
+    :target="pendingUpdate.target"
     confirm-label="更新"
     @confirm="confirmUpdate"
-    @cancel="pendingUpdate = null"
+    @cancel="cancelUpdate"
   />
 </template>
 

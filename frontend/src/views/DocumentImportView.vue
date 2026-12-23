@@ -3,6 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import Breadcrumb from '../components/Breadcrumb.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import { useSourceUpdate } from '../composables/useSourceUpdate'
+import { getItem } from '../services/api'
 import { importDocuments, scanDocuments } from '../services/documents'
 import type { DocImportResult, DocScanResult, DocSourceFile } from '../services/documents'
 import { getLastDocumentPath, setLastDocumentPath } from '../services/prefs'
@@ -25,7 +27,6 @@ const categoryId = ref<number | ''>('')
 const results = ref<DocImportResult[]>([])
 const localError = ref('')
 const hint = ref('')
-const pendingUpdate = ref<DocSourceFile | null>(null)
 const busy = ref(false)
 
 const error = computed(() => localError.value || store.error)
@@ -98,12 +99,25 @@ async function doImport(): Promise<void> {
   }
 }
 
-async function confirmUpdate(): Promise<void> {
-  const file = pendingUpdate.value
-  pendingUpdate.value = null
-  if (!file || file.item_id === null) return
-  const updated = await store.updateItem(file.item_id)
-  if (updated) await runScan(false)
+const {
+  pending: pendingUpdate,
+  checking,
+  ask,
+  confirm: confirmUpdate,
+  cancel: cancelUpdate,
+} = useSourceUpdate(
+  async (id, lost) => {
+    const updated = await store.updateItem(id, lost)
+    if (updated) await runScan(false)
+  },
+  (message) => (localError.value = message),
+)
+
+function askUpdate(file: DocSourceFile): void {
+  const id = file.item_id
+  if (id === null) return
+  // 掃描結果沒有 edited_pages,按下當時再問
+  void ask(id, file.name, async () => (await getItem(id)).edited_pages)
 }
 </script>
 
@@ -130,7 +144,14 @@ async function confirmUpdate(): Promise<void> {
         <span v-if="file.status === 'imported'" class="status" data-testid="status">已匯入</span>
         <template v-else-if="file.status === 'source_updated'">
           <span class="status" data-testid="status">來源已更新</span>
-          <button type="button" data-testid="file-update" @click="pendingUpdate = file">更新</button>
+          <button
+            type="button"
+            data-testid="file-update"
+            :disabled="checking === file.item_id"
+            @click="askUpdate(file)"
+          >
+            {{ checking === file.item_id ? '比對中…' : '更新' }}
+          </button>
         </template>
         <span v-else-if="file.status === 'unavailable'" class="status" data-testid="status">{{
           file.reason
@@ -178,10 +199,10 @@ async function confirmUpdate(): Promise<void> {
 
     <ConfirmDialog
       v-if="pendingUpdate"
-      :target="pendingUpdate.name"
+      :target="pendingUpdate.target"
       confirm-label="更新"
       @confirm="confirmUpdate"
-      @cancel="pendingUpdate = null"
+      @cancel="cancelUpdate"
     />
   </div>
 </template>

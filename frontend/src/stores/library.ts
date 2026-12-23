@@ -91,8 +91,12 @@ export const useLibraryStore = defineStore('library', () => {
     return done === true
   }
 
-  function updateItem(id: number): Promise<Item | null> {
-    return write(() => api.updateItemFromSource(id))
+  function updateItem(id: number, lostEditedPages?: number[]): Promise<Item | null> {
+    return write(() =>
+      lostEditedPages
+        ? api.updateItemFromSource(id, lostEditedPages)
+        : api.updateItemFromSource(id),
+    )
   }
 
   return {

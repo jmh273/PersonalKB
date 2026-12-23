@@ -8,6 +8,8 @@ vi.mock('../../src/services/api', () => ({
   listItems: vi.fn(),
   createCategory: vi.fn(),
   updateItemFromSource: vi.fn(),
+  getItem: vi.fn(),
+  previewUpdate: vi.fn(),
 }))
 vi.mock('../../src/services/documents', () => ({
   scanDocuments: vi.fn(),
@@ -63,6 +65,7 @@ const row = (w: Awaited<ReturnType<typeof mountView>>, name: string) =>
 beforeEach(() => {
   vi.resetAllMocks()
   localStorage.clear()
+  m.getItem.mockResolvedValue({ id: 9, edited_pages: 0 } as never)
 })
 
 describe('DocumentImportView 讀取', () => {
@@ -139,6 +142,7 @@ describe('DocumentImportView 檔案清單', () => {
     await read(w)
     expect(row(w, 'a.pdf').get('[data-testid="status"]').text()).toBe('來源已更新')
     await w.get('[data-testid="file-update"]').trigger('click')
+    await flushPromises()
     await w.get('[data-testid="confirm-cancel"]').trigger('click')
     await flushPromises()
     expect(m.updateItemFromSource).not.toHaveBeenCalled()
@@ -146,6 +150,7 @@ describe('DocumentImportView 檔案清單', () => {
     m.updateItemFromSource.mockResolvedValue({} as never)
     d.scanDocuments.mockResolvedValue(scanOf([file('a.pdf', { status: 'imported', item_id: 9 })]))
     await w.get('[data-testid="file-update"]').trigger('click')
+    await flushPromises()
     await w.get('[data-testid="confirm-ok"]').trigger('click')
     await flushPromises()
     expect(m.updateItemFromSource).toHaveBeenCalledWith(9)
@@ -262,5 +267,42 @@ describe('DocumentImportView 只選既有分類(settings-tabs)', () => {
     const w = await mountView(scanOf([file('a.pdf')], 'a.pdf'))
     await read(w)
     expect(w.get('[data-testid="import-btn"]').attributes('disabled')).toBeUndefined()
+  })
+})
+
+describe('DocumentImportView 更新前的預先檢查(pdf-ocr)', () => {
+  async function ask() {
+    const w = await mountView(scanOf([file('a.pdf', { status: 'source_updated', item_id: 9 })]))
+    await read(w)
+    await w.get('[data-testid="file-update"]').trigger('click')
+    return w
+  }
+
+  it('edited_pages 為 0 → 不呼叫預先檢查', async () => {
+    const w = await ask()
+    await flushPromises()
+    expect(m.getItem).toHaveBeenCalledWith(9)
+    expect(m.previewUpdate).not.toHaveBeenCalled()
+    expect(w.get('[data-testid="confirm-target"]').text()).toBe('a.pdf')
+  })
+
+  it('比對中按鈕停用;確認框列出會失去的頁,更新帶同一份清單', async () => {
+    m.getItem.mockResolvedValue({ id: 9, edited_pages: 1 } as never)
+    let release: (v: { lost_edited_pages: number[] }) => void = () => undefined
+    m.previewUpdate.mockReturnValue(new Promise((r) => (release = r)))
+    m.updateItemFromSource.mockResolvedValue({} as never)
+    const w = await ask()
+    await flushPromises()
+    const button = w.get('[data-testid="file-update"]')
+    expect(button.text()).toBe('比對中…')
+    expect(button.attributes('disabled')).toBeDefined()
+    release({ lost_edited_pages: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] })
+    await flushPromises()
+    expect(w.get('[data-testid="confirm-target"]').text()).toBe(
+      'a.pdf:第 1、2、3、4、5、6、7、8、9、10 等共 12 頁修正過的文字會清除',
+    )
+    await w.get('[data-testid="confirm-ok"]').trigger('click')
+    await flushPromises()
+    expect(m.updateItemFromSource).toHaveBeenCalledWith(9, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
   })
 })

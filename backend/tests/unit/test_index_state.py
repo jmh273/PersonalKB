@@ -14,8 +14,10 @@ from sqlalchemy import select
 
 from app.database import async_session_factory
 from app.models import Item, ItemIndex, Segment
-from app.services.index import segments, state, vector_store
+from app.services.documents.recognition import active
+from app.services.index import jobs, segments, state, vector_store
 from app.services.index.vector_store import VectorRow
+from tests.unit.recognition_helpers import add_pdf, mixed_pdf, scanned_pdf, set_page
 from tests.unit.vt_fixture import aligned_cues, import_prefix, make_group, new_category
 
 LINES = [chr(0x7532 + i) * 300 for i in range(4)]  # 甲、乙、丙、丁 各 300 字
@@ -196,3 +198,31 @@ async def test_changed_source_needs_a_resegment(client: AsyncClient, kb_dir: Pat
     changed = (await analyze()).items[item_id]
     assert changed.state == "stale" and not changed.usable
     assert state.candidate_segment_ids(await analyze(), None) == set()
+
+
+async def test_a_pdf_in_recognition_counts_as_queued(client: AsyncClient, kb_dir: Path) -> None:
+    stored = await add_pdf(kb_dir, mixed_pdf())
+    active.add(stored.item_id)
+    queued, running = jobs.queue_snapshot()
+    async with async_session_factory() as db:
+        analysis = await state.analyze(db, queued=queued, running=running)
+    assert analysis.items[stored.item_id].state == "queued"
+
+
+async def test_only_a_pdf_without_any_text_and_with_unfinished_pages_is_awaiting_text(
+    client: AsyncClient, kb_dir: Path
+) -> None:
+    scanned = await add_pdf(kb_dir, scanned_pdf(2), "掃描")
+    mixed = await add_pdf(kb_dir, mixed_pdf(), "混合")
+    done = await add_pdf(kb_dir, scanned_pdf(1), "辨識完沒字")
+    await set_page(done.item_id, 1, status="done", text="")
+    async with async_session_factory() as db:
+        for item_id in (scanned.item_id, mixed.item_id, done.item_id):
+            await segments.ensure_segments(db, item_id)
+        analysis = await state.analyze(db)
+    assert [analysis.items[i].awaiting_text for i in (scanned.item_id, mixed.item_id, done.item_id)] == [
+        True,
+        False,
+        False,
+    ]
+    assert analysis.items[scanned.item_id].state != "failed"

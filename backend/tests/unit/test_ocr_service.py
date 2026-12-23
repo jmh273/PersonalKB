@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -168,4 +169,33 @@ async def test_idle_timer_does_not_cut_off_a_running_image(
 
 
 def test_real_command_is_the_executable_in_the_folder(tmp_path: Path) -> None:
-    assert service.command_for(tmp_path) == [str(tmp_path / "pkb-ocr.exe"), "--serve"]
+    assert service.command_for(tmp_path)[:2] == [str(tmp_path / "pkb-ocr.exe"), "--serve"]
+
+
+# --- pdf-ocr D13:執行緒數與結束 ---
+
+
+@pytest.mark.parametrize(("cores", "threads"), [(2, "2"), (16, "4"), (None, "1")])
+def test_the_command_passes_a_thread_count_from_the_core_count(
+    monkeypatch: pytest.MonkeyPatch, cores: int | None, threads: str
+) -> None:
+    monkeypatch.setattr(os, "cpu_count", lambda: cores)
+    command = service.command_for(Path("x"))
+    assert command[1:] == ["--serve", "--threads", threads]
+
+
+async def test_shutdown_ends_the_child_and_releases_every_waiting_call(component: Component) -> None:
+    component.install("hang")
+    first = asyncio.create_task(service.recognize(b"one"))
+    await _until_busy()
+    while not component.starts():
+        await asyncio.sleep(0.01)
+    second = asyncio.create_task(service.recognize(b"two"))
+    await asyncio.sleep(0.05)
+    service.shutdown()
+    for task in (first, second):
+        with pytest.raises(service.OcrFailedError) as caught:
+            await asyncio.wait_for(task, 5)
+        assert caught.value.code == "crashed"
+    assert len(component.starts()) == 1, "結束後不可再起新的子行程"
+    assert wait_gone(component.starts()) == []

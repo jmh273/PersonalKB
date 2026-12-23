@@ -106,8 +106,10 @@ class GeminiTransport:
             response_mime_type="application/json" if json_schema is not None else None,
             response_json_schema=json_schema,
         )
+        # 型別註記:裝了 Pillow 之後 google-genai 的 contents 聯集含 Image,list 不變型推不過
+        contents: list[types.PartUnionDict] = [prompt]
         response = await self._client(api_key).aio.models.generate_content(
-            model=model, contents=[prompt], config=config
+            model=model, contents=contents, config=config
         )
         return _generate_result(response)
 
@@ -127,7 +129,7 @@ class GeminiTransport:
             response_mime_type="application/json" if json_schema is not None else None,
             response_json_schema=json_schema,
         )
-        contents = [prompt, types.Part.from_bytes(data=audio, mime_type=mime_type)]
+        contents: list[types.PartUnionDict] = [prompt, types.Part.from_bytes(data=audio, mime_type=mime_type)]
         response = await self._client(api_key).aio.models.generate_content(
             model=model, contents=contents, config=config
         )
@@ -146,8 +148,9 @@ class GeminiTransport:
         return TransportEmbed(vectors=vectors, input_tokens=_embed_input_tokens(response))
 
     async def count_tokens(self, *, api_key: str, model: str, texts: list[str]) -> int:
+        contents: list[types.PartUnionDict] = list(texts)
         response = await self._client(api_key).aio.models.count_tokens(
-            model=model, contents=list(texts)
+            model=model, contents=contents
         )
         return _int(response.total_tokens)
 

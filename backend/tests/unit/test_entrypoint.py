@@ -9,12 +9,16 @@ import importlib.util
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from app.config import settings
 from app.startup_checks import NOT_A_MOUNT_MARKER
 from app.version import DATA_DIR_ENV, VERSION
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 ENTRYPOINT = Path(__file__).resolve().parents[2] / "__main__.py"
 
@@ -303,3 +307,101 @@ def test_self_test_names_the_pdf_step_when_the_cmap_data_cannot_be_loaded(
     assert entry.main(["--self-test"]) != 0
     out = capsys.readouterr().out
     assert "FAILED at PDF" in out and "self-test ok" not in out
+
+
+def test_self_test_reports_the_pdf_render_step(capsys: pytest.CaptureFixture[str]) -> None:
+    entry = _load_entrypoint()
+    assert entry.main(["--self-test"]) == 0
+    assert "PDF render ok" in capsys.readouterr().out
+
+
+def _picture(size: int, square: tuple[int, int] | None) -> "Image.Image":
+    from PIL import Image
+
+    picture = Image.new("RGB", (size, size), "white")
+    if square is not None:
+        x, y = square
+        picture.paste("black", (x, y, x + 65, y + 65))
+    return picture
+
+
+@pytest.mark.parametrize(
+    ("size", "square", "reason"),
+    [
+        (260, None, "pixel (65, 65)"),  # 整頁全白
+        (260, (32, 162), "pixel (65, 65)"),  # 上下顛倒
+        (260, (162, 32), "pixel (65, 65)"),  # 左右相反
+        (10, None, "size"),
+    ],
+)
+def test_self_test_names_the_render_step_when_the_picture_is_wrong(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    size: int,
+    square: tuple[int, int] | None,
+    reason: str,
+) -> None:
+    from app.services.documents import pdf_render
+
+    async def fake(data: bytes, pdf_page: int, dpi: int, rotation: int = 0) -> "Image.Image":
+        return _picture(size, square)
+
+    monkeypatch.setattr(pdf_render, "render_page", fake)
+    entry = _load_entrypoint()
+    assert entry.main(["--self-test"]) != 0
+    out = capsys.readouterr().out
+    assert "FAILED at PDF render" in out and reason in out and "self-test ok" not in out
+
+
+def test_the_render_check_pdf_needs_no_font() -> None:
+    """系統字型因機器而異(CI runner 不一定有中文字型):算繪檢查用的 PDF 不可以有任何字型。"""
+    from app.services.documents.selftest_render import RENDER_CHECK_PDF
+
+    assert b"/Font" not in RENDER_CHECK_PDF
+
+
+def test_self_test_names_the_render_step_when_pdfium_cannot_be_loaded(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """模擬打包版少了 pdfium.dll:匯入 `pdf_render` 就失敗,要紅在算繪這一步,不是別的步驟。"""
+    import sys
+
+    import app.services.documents as documents
+
+    monkeypatch.setitem(sys.modules, "app.services.documents.pdf_render", None)
+    monkeypatch.delattr(documents, "pdf_render", raising=False)
+    entry = _load_entrypoint()
+    assert entry.main(["--self-test"]) != 0
+    out = capsys.readouterr().out
+    assert "FAILED at PDF render" in out and "self-test ok" not in out
+
+
+def test_the_spec_bundles_pdfium_and_both_licences(monkeypatch: pytest.MonkeyPatch) -> None:
+    """執行 app.spec 本身(PyInstaller 的建置類別換成紀錄器),看交給打包器的清單。打包結果仍要在打包版驗。"""
+    backend = ENTRYPOINT.parent
+    recorded: dict[str, dict[str, Any]] = {}
+
+    class _Recorder:
+        pure = scripts = binaries = datas = None
+
+        def __init__(self, name: str, kwargs: dict[str, Any]) -> None:
+            recorded[name] = kwargs
+            for key, value in kwargs.items():
+                setattr(self, key, value)
+
+    def stub(name: str) -> Callable[..., _Recorder]:
+        return lambda *args, **kwargs: _Recorder(name, kwargs)
+
+    monkeypatch.chdir(backend)
+    namespace: dict[str, object] = {name: stub(name) for name in ("Analysis", "PYZ", "EXE", "COLLECT")}
+    exec(compile((backend / "app.spec").read_text(encoding="utf-8"), "app.spec", "exec"), namespace)
+
+    binaries = [Path(source).name for source, _ in recorded["Analysis"]["binaries"]]
+    assert "pdfium.dll" in binaries
+    datas = [(Path(source), dest.replace("\\", "/")) for source, dest in recorded["Analysis"]["datas"]]
+    dests = [(source.name, dest) for source, dest in datas]
+    assert ("version.json", "pypdfium2_raw") in dests and ("version.json", "pypdfium2") in dests
+    copied = {dest: source for source, dest in datas if dest.endswith(".dist-info")}
+    assert (copied["pypdfium2-5.16.0.dist-info"] / "licenses" / "BUILD_LICENSES" / "pdfium.txt").is_file()
+    assert (copied["pillow-13.0.0.dist-info"] / "licenses" / "LICENSE").is_file()
+    assert "pdfium.dll" in recorded["COLLECT"]["upx_exclude"]

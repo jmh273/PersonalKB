@@ -10,6 +10,7 @@ from app.routers import (
     imports,
     index,
     items,
+    recognition,
     settings,
     speech,
     usage,
@@ -23,6 +24,7 @@ api_router.include_router(graph.graphs_router)
 api_router.include_router(imports.router)
 api_router.include_router(documents.router)
 api_router.include_router(items.router)
+api_router.include_router(recognition.router)
 api_router.include_router(settings.router)
 api_router.include_router(usage.router)
 api_router.include_router(index.router)

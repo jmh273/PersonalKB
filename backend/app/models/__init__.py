@@ -67,6 +67,10 @@ class Item(Base):
     files: Mapped[list["ItemFile"]] = relationship(
         back_populates="item", cascade="all, delete-orphan", lazy="selectin"
     )
+    # selectin:同步的 `source_fingerprint(item)` 要讀得到 content_sha256
+    pdf: Mapped["PdfDocument | None"] = relationship(
+        cascade="all, delete-orphan", lazy="selectin", passive_deletes=True
+    )
 
     @property
     def doc_type(self) -> str | None:
@@ -91,6 +95,60 @@ class ItemFile(Base):
     sha256: Mapped[str] = mapped_column(String(64))
 
     item: Mapped[Item] = relationship(back_populates="files")
+
+
+class PdfDocument(Base):
+    """一份 PDF 的文件層級資料(pdf-ocr D1)。沒有列的 PDF(升級前匯入)是合法狀態。
+
+    `page_offset` = PDF 頁碼 − 印刷頁碼,NULL = 未知(不是 0);`page_offset_manual` 時自動計算不得覆蓋。
+    `content_sha256` 是已存文字的雜湊,沒有已存文字則為空字串。
+    """
+
+    __tablename__ = "pdf_documents"
+
+    item_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), primary_key=True)
+    file_sha256: Mapped[str] = mapped_column(String(64))
+    page_count: Mapped[int] = mapped_column(Integer)
+    plan_rule: Mapped[str] = mapped_column(String(40))
+    content_sha256: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    page_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_offset_manual: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+
+
+class DocPage(Base):
+    """PDF 的一頁(pdf-ocr D1)。文字層的頁 `text` 為 NULL;空字串 = 確定沒有文字。
+
+    `pdf_page` 是 PDF 頁碼(1 起,欄名 `page`);`printed_page` 是頁面上印的頁碼。
+    `revision` 在每次重設、轉向、修正時加一,讓較舊的辨識結果作廢。
+    """
+
+    __tablename__ = "doc_pages"
+    __table_args__ = (
+        UniqueConstraint("item_id", "page", name="uq_doc_pages_item_page"),
+        CheckConstraint("source IN ('text', 'ocr', 'blank')", name="ck_doc_pages_source"),
+        CheckConstraint(
+            "status IN ('done', 'pending', 'rendering', 'failed')", name="ck_doc_pages_status"
+        ),
+        CheckConstraint("rotation IN (0, 90, 180, 270)", name="ck_doc_pages_rotation"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    item_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"))
+    pdf_page: Mapped[int] = mapped_column("page", Integer)
+    source: Mapped[str] = mapped_column(String(10))
+    status: Mapped[str] = mapped_column(String(10))
+    text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    edited: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    rotation: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    rotation_manual: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    printed_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    engine: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now()
+    )
 
 
 class Segment(Base):

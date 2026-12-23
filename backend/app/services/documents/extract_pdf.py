@@ -17,11 +17,19 @@ from collections.abc import Iterator
 from typing import Any
 
 from pdfminer.high_level import extract_pages
-from pdfminer.layout import LAParams, LTFigure, LTPage, LTTextContainer, LTTextLine
+from pdfminer.layout import (
+    LAParams,
+    LTFigure,
+    LTImage,
+    LTPage,
+    LTTextContainer,
+    LTTextLine,
+)
 from pdfminer.pdfdocument import PDFDocument, PDFEncryptionError
 from pdfminer.pdfparser import PDFParser
 
-from app.services.documents.model import ExtractedDoc, ExtractError, Line
+from app.services.documents.model import ExtractedDoc, ExtractError, Line, PdfPage
+from app.services.documents.page_numbers import is_footer, parse_page_number
 from app.services.documents.pdf_text import (
     MIN_PAGE_CHARS as MIN_PAGE_CHARS,  # 重新匯出(舊測試與呼叫端)
 )
@@ -48,16 +56,16 @@ PDFMINER_VERSION = "20260107"
 LAPARAMS = LAParams(all_texts=True)
 
 
-def _page_list(pages: list[int]) -> str:
+def page_list(pages: list[int]) -> str:
     listed = "、".join(str(p) for p in pages[:MAX_LISTED_PAGES])
     suffix = f"等共 {len(pages)} 頁" if len(pages) > MAX_LISTED_PAGES else "頁"
     return f"第 {listed} {suffix}"
 
 
-def _text_lines(node: Any) -> Iterator[str]:
+def _text_lines(node: Any) -> Iterator[LTTextLine]:
     """依出現順序遞迴收集 `LTTextLine`(進入 LTTextBox、LTFigure),一個 LTTextLine 的文字就是一行。"""
     if isinstance(node, LTTextLine):
-        yield node.get_text().removesuffix("\n")
+        yield node
     elif isinstance(node, LTTextContainer | LTFigure | LTPage):
         for child in node:
             yield from _text_lines(child)
@@ -70,31 +78,38 @@ def _check_has_page_tree(data: bytes) -> None:
         raise ExtractError("無法讀取這份 PDF:找不到頁面")
 
 
-def _read_pages(data: bytes) -> list[list[str]]:
-    _check_has_page_tree(data)
-    pages: list[list[str]] = []
-    for layout in extract_pages(io.BytesIO(data), password="", laparams=LAPARAMS):
-        raw = _text_lines(layout)
+def _has_image(node: Any) -> bool:
+    if isinstance(node, LTImage):
+        return True
+    return isinstance(node, LTFigure | LTPage) and any(_has_image(child) for child in node)
+
+
+def _read_page(layout: LTPage) -> PdfPage:
+    lines: list[str] = []
+    footers: list[tuple[float, int]] = []  # (離頁頂的距離, 印刷頁碼)
+    for element in _text_lines(layout):
         # 先換 (cid:N)、再還原相容表意字;只有空白的行不收
-        lines = [fold_compat_ideographs(replace_cid_placeholders(t)) for t in raw]
-        pages.append([t for t in lines if t.strip()])
-    return pages
+        raw = element.get_text().removesuffix("\n")
+        text = fold_compat_ideographs(replace_cid_placeholders(raw))
+        if not text.strip():
+            continue
+        lines.append(text)
+        from_top = layout.y1 - (element.y0 + element.y1) / 2  # pdfminer 的 y 向上
+        number = parse_page_number(text)
+        if number is not None and is_footer(from_top, layout.height):
+            footers.append((from_top, number))
+    printed_page = max(footers)[1] if footers else None
+    return PdfPage(lines, classify_page("\n".join(lines)), _has_image(layout), printed_page)
 
 
-def _warnings(empty_pages: list[int], garbled_pages: list[int]) -> list[str]:
-    warnings: list[str] = []
-    if empty_pages:
-        warnings.append(f"{_page_list(empty_pages)}沒有文字,這幾頁不會被搜尋到")
-    if garbled_pages:
-        warnings.append(
-            f"{_page_list(garbled_pages)}抽出的文字無法辨識(可能是字型編碼問題),這幾頁不會被搜尋到"
-        )
-    return warnings
-
-
-def extract_pdf(data: bytes) -> ExtractedDoc:
+def read_pdf_pages(data: bytes) -> list[PdfPage]:
+    """逐頁讀文字層並分類;讀不了(加密、損毀)→ ExtractError。沒有任何文字不算錯,由呼叫端決定。"""
     try:
-        pages = _read_pages(data)
+        _check_has_page_tree(data)
+        return [
+            _read_page(layout)
+            for layout in extract_pages(io.BytesIO(data), password="", laparams=LAPARAMS)
+        ]
     except ExtractError:
         raise
     except PDFEncryptionError as exc:  # 含 PDFPasswordIncorrect:空密碼打不開
@@ -102,18 +117,32 @@ def extract_pdf(data: bytes) -> ExtractedDoc:
     except Exception as exc:  # noqa: BLE001 - 解析不受信任的檔案:任何失敗都是「無法讀取」
         raise ExtractError(f"無法讀取這份 PDF:{str(exc) or type(exc).__name__}") from exc
 
+
+def _warnings(empty_pages: list[int], garbled_pages: list[int]) -> list[str]:
+    warnings: list[str] = []
+    if empty_pages:
+        warnings.append(f"{page_list(empty_pages)}沒有文字,這幾頁不會被搜尋到")
+    if garbled_pages:
+        warnings.append(
+            f"{page_list(garbled_pages)}抽出的文字無法辨識(可能是字型編碼問題),這幾頁不會被搜尋到"
+        )
+    return warnings
+
+
+def extract_pdf(data: bytes) -> ExtractedDoc:
+    """只用文字層的抽取(打包版自測);沒有任何可用的頁就拒絕。"""
+    pages = read_pdf_pages(data)
     lines: list[Line] = []
     empty_pages: list[int] = []
     garbled_pages: list[int] = []
-    for number, page_lines in enumerate(pages, start=1):
-        kind = classify_page("\n".join(page_lines))
-        if kind == "empty":
-            # 低於門檻的頁整頁丟掉(警告說「不會被搜尋到」就必須成立;掃描檔常疊頁碼等零星文字)。
+    for number, page in enumerate(pages, start=1):
+        if page.kind == "empty":
+            # 低於門檻的頁整頁丟掉(掃描檔常疊頁碼等零星文字)。
             empty_pages.append(number)
-        elif kind == "garbled":
+        elif page.kind == "garbled":
             garbled_pages.append(number)  # 亂碼進索引就是要防的事:整頁丟掉
         else:
-            for text in page_lines:
+            for text in page.lines:
                 lines.append(Line(no=len(lines) + 1, text=text, page=number))
     if len(empty_pages) + len(garbled_pages) == len(pages):  # 沒有任何 ok 頁(含 0 頁)
         raise ExtractError(REASON_GARBLED if garbled_pages else REASON_NO_TEXT)

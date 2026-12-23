@@ -36,6 +36,8 @@ class ItemRead(BaseModel):
     source_changed: bool
     # 文件的格式(由 item_files 的角色推得);錄音為 None。
     doc_type: Literal["pdf", "docx", "txt", "md"] | None
+    # 使用者修正過的頁數(PDF);前端據此決定更新前要不要預先檢查
+    edited_pages: int = 0
 
 
 class ItemMove(BaseModel):

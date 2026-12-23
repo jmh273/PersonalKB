@@ -46,7 +46,18 @@ class DocLine(BaseModel):
     heading_level: int | None
 
 
+class DocPageNote(BaseModel):
+    """需要說明的頁;`reason` 只放原因,不帶「辨識失敗:」。"""
+
+    page: int  # PDF 頁碼
+    state: Literal["pending", "failed", "no_text"]
+    reason: str | None
+
+
 class DocumentRead(BaseModel):
     doc_type: DocTypeName
     title: str
     lines: list[DocLine]
+    # 非 PDF 為空清單與 null
+    pages: list[DocPageNote] = []
+    page_count: int | None = None

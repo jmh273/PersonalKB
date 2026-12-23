@@ -20,6 +20,11 @@
                  The health endpoint swallows database errors and still says "ok", so only the
                  create-and-read-back step can catch a bundle whose migrations never ran. The folder check
                  also proves that the default knowledge base location is writable in a frozen bundle.
+                 Then, still without the component, it imports "smoke-scan.pdf" (the file next to this script:
+                 5 pages, page 1 has a text layer, pages 2-5 are scans). GET /recognition/ must show it as
+                 waiting because the component is needed, page 2 must render as a JPEG, a correction saved on
+                 page 2 must come back from the page and from the document, and pages 3-5 stay pending. That
+                 covers the pdfium native library, migration 0005 and the path without the component.
                  Then it PATCHes the setting text_model and reads it back, which proves that migration 0003
                  (the settings table) ran in the bundle.
                  Finally it imports a document: it writes an ASCII "smoke-doc.txt" (alpha line, blank line, beta line)
@@ -44,8 +49,14 @@
                  reported as broken (exit 15) and importing a text document must still work.
   Stage Component: (not part of All; needs a filled component pin and the network) start the exe with a
                  throw-away data directory, PUT /components/ocr, wait until it is installed (the real download,
-                 hash check, unpack and self test of the pinned release), then DELETE it and check that the
+                 hash check, unpack and self test of the pinned release), import "smoke-scan.pdf", wait until it
+                 has no recognition state left, read the text of the five pages back, check that page 5 was turned
+                 by 90 degrees and that the page number offset is 2, then DELETE the component and check that the
                  folder is gone.
+                 With -ComponentZip the download is skipped: the zip is unpacked into the throw-away data
+                 directory while the app is running (the manual installation), so neither a pin nor the network
+                 is needed. The offset has no endpoint yet, so it is read from the SQLite file of the throw-away
+                 data directory with "python" from PATH.
   Stage All    : Version, then Server (default).
 
   Exit codes (the message always starts with a tag that names the failing part):
@@ -55,9 +66,11 @@
     11  [SMOKE-VERSION]  version mismatch (health-check output or health endpoint)
     12  [SMOKE-START]    the server exited early or never became healthy
     13  [SMOKE-DATA]     creating a category, reading it back, its folder, the settings write-and-read-back, the
-                        document, concept graph or PDF scan/import/read-back, or the conversation and speech route checks failed
+                        document, concept graph or PDF scan/import/read-back, the scanned PDF without the component,
+                        or the conversation and speech route checks failed
     14  [SMOKE-SELFTEST] --self-test exited with a non-zero code or did not print "self-test ok"
-    15  [SMOKE-COMPONENT] the component state is not what it should be, or download/install/remove failed
+    15  [SMOKE-COMPONENT] the component state is not what it should be, or download/install/remove or the
+                        recognition of the scanned PDF failed
     16  [SMOKE-CONTENTS] the main bundle contains the optional component or its packages
     20  [SMOKE-ERROR]    unexpected error in this script
 
@@ -70,7 +83,10 @@
 .PARAMETER StartupTimeoutSeconds
   How long the server may take to become healthy.
 .PARAMETER ComponentTimeoutSeconds
-  How long the component download and installation may take (stage Component).
+  How long the component download and installation may take (stage Component); the recognition of the
+  scanned PDF gets the same limit of its own.
+.PARAMETER ComponentZip
+  Stage Component only: a component zip to unpack instead of downloading the pinned release.
 #>
 [CmdletBinding()]
 param(
@@ -78,7 +94,8 @@ param(
     [string]$ExpectedVersion = "",
     [ValidateSet("All", "Version", "Server", "Component")][string]$Stage = "All",
     [int]$StartupTimeoutSeconds = 30,
-    [int]$ComponentTimeoutSeconds = 600
+    [int]$ComponentTimeoutSeconds = 600,
+    [string]$ComponentZip = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -115,6 +132,25 @@ cgo8PCAvU2l6ZSA4IC9Sb290IDEgMCBSID4+CnN0YXJ0eHJlZgo4NTEKJSVFT0YK
 # END SMOKE PDF
 # The text of that PDF as code points (U+9810 ... ), checked against the read-back lines.
 $SmokePdfCodePoints = @(0x9810, 0x7B97, 0x5BE9, 0x67E5, 0x6703, 0x8B70, 0x7D00, 0x9304, 0x5728, 0x9031, 0x4E09, 0x8209, 0x884C)
+
+# The scanned PDF next to this script (made by backend/tools/make_scan_pdf.py). Its expected text as code points,
+# one string per line, to keep this file ASCII: page 1 (text layer), then the body lines of pages 2 to 5.
+$SmokeScanPdf = "smoke-scan.pdf"
+$SmokeScanTextPage = @('5192,7159,6E2C,8A66,7528,7684,81EA,7DE8,8B1B,7FA9', '9019,4E00,9801,6709,6587,5B57,5C64,4E0D,9700,8981,8FA8,8B58', '66F8,67B6,4E0A,653E,8457,4E09,672C,85CD,8272,7B46,8A18,672C', '9031,672B,6574,7406,967D,53F0,8207,5EDA,623F,7684,6536,7D0D')
+$SmokeScanPages = @(
+    @('7B2C,4E8C,9801,662F,6383,63CF,5716,6C92,6709,9801,78BC', '516C,5712,88E1,7684,6995,6A39,525B,4FEE,526A,5B8C,7562', '4E0B,5348,4E09,9EDE,5716,66F8,9928,8209,8FA6,8AAA,66F8,6D3B,52D5', '8A18,5F97,651C,5E36,6C34,58FA,548C,96E8,5098,51FA,9580', '5E02,5834,7684,9752,83DC,4ECA,5929,7279,5225,65B0,9BAE', '665A,9910,6E96,5099,756A,8304,7092,86CB,8207,6E05,6E6F'),
+    @('8173,8E0F,8ECA,4FDD,990A,8981,5148,6AA2,67E5,715E,8ECA', '93C8,689D,4E0A,6CB9,4E4B,5F8C,64E6,6389,591A,9918,90E8,5206', '8F2A,80CE,6C23,58D3,6BCF,5169,9031,91CF,4E00,6B21', '591C,9593,9A0E,4E58,4E00,5B9A,8981,958B,8ECA,71C8', '96E8,5929,904E,5F8C,8A18,5F97,6E05,6F54,8ECA,67B6', '9577,9014,51FA,767C,524D,6E96,5099,5099,7528,5167,80CE'),
+    @('967D,53F0,76C6,683D,6BCF,5929,65E9,4E0A,6F86,6C34', '8584,8377,559C,6B61,534A,65E5,7167,7684,4F4D,7F6E', '8FF7,8FED,9999,7684,571F,58E4,8981,6392,6C34,826F,597D', '6625,5929,662F,63DB,76C6,6700,5408,9069,7684,5B63,7BC0', '8449,7247,767C,9EC3,53EF,80FD,662F,6C34,5206,592A,591A', '6536,6210,5F8C,7684,9999,8349,53EF,4EE5,6652,4E7E,4FDD,5B58'),
+    @('6A6B,653E,9801,9762,8A18,9304,70D8,7119,6B65,9A5F', '9EB5,7C89,904E,7BE9,4E4B,5F8C,52A0,5165,96DE,86CB', '5976,6CB9,8981,5728,5BA4,6EAB,4E0B,653E,8EDF', '70E4,7BB1,9810,71B1,5230,4E00,767E,516B,5341,5EA6', '6A21,5177,5167,5074,5148,62B9,4E00,5C64,8584,6CB9', '51FA,7210,5F8C,653E,6DBC,518D,812B,6A21,5207,7247', '5BC6,5C01,51B7,85CF,53EF,4EE5,4FDD,5B58,4E09,5929')
+)
+# OCR may misread a character: a page passes when this many of its expected lines come back exactly.
+$SmokeScanMinExactLines = 4
+# The reason the API gives when the component is not installed.
+$SmokeNeedsComponent = '9700,8981,8FA8,8B58,5143,4EF6'
+
+function ConvertFrom-SmokeCodePoints([string]$Hex) {
+    return -join ($Hex.Split(",") | ForEach-Object { [string][char][Convert]::ToInt32($_, 16) })
+}
 
 function New-SmokeError([int]$Code, [string]$Message) {
     $ex = New-Object System.Exception($Message)
@@ -297,38 +333,224 @@ function Assert-SmokeComponentState([string]$Base, [string]$Expected) {
     Write-Host ("[SMOKE-COMPONENT] ok: component state is " + $Expected)
 }
 
-function Test-PackagedComponent([string]$Exe, [string]$Version, [int]$TimeoutSeconds, [int]$InstallTimeoutSeconds) {
+function Get-SmokeJson([string]$Uri, [int]$Code, [string]$Tag) {
+    # GET that must answer 200; the body is decoded as UTF-8 (see Invoke-SmokeHttp).
+    try {
+        $response = Invoke-SmokeHttp $Uri "Get" $null $null
+    } catch {
+        throw (New-SmokeError $Code ("$Tag GET " + $Uri + " failed: " + $_.Exception.Message))
+    }
+    if ($response.Status -ne 200) {
+        throw (New-SmokeError $Code ("$Tag GET " + $Uri + " answered " + $response.Status + " (expected 200). Body: " + $response.Body))
+    }
+    return $response.Body | ConvertFrom-Json
+}
+
+function Import-SmokeScanPdf([string]$Base, [string]$DataDir, $CategoryId, [int]$Code, [string]$Tag) {
+    # Copy the scanned PDF into the throw-away data directory, scan it, import it; returns the item id.
+    $source = Join-Path $PSScriptRoot $SmokeScanPdf
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+        throw (New-SmokeError 2 ("[SMOKE-USAGE] " + $source + " is missing"))
+    }
+    $dir = Join-Path $DataDir "smoke-scansrc"
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $path = Join-Path $dir $SmokeScanPdf
+    Copy-Item -LiteralPath $source -Destination $path
+    try {
+        $scan = Invoke-RestMethod -Uri ($Base + $ApiBase + "/imports/documents/scan") -Method Post -ContentType "application/json" -Body (@{ path = $path } | ConvertTo-Json -Compress) -TimeoutSec 20
+        $body = @{ source_dir = $scan.source_dir; names = @($SmokeScanPdf); category_id = $CategoryId } | ConvertTo-Json -Compress
+        $imported = @(Invoke-RestMethod -Uri ($Base + $ApiBase + "/imports/documents/") -Method Post -ContentType "application/json" -Body $body -TimeoutSec 60)
+        if ($imported.Count -ne 1 -or $imported[0].error -or $null -eq $imported[0].item_id) {
+            throw ("the import failed: " + ($imported | ConvertTo-Json -Compress))
+        }
+    } catch {
+        throw (New-SmokeError $Code ("$Tag importing " + $SmokeScanPdf + " failed (are pdfium and migration 0005 in this bundle?): " + $_.Exception.Message))
+    }
+    return $imported[0].item_id
+}
+
+function Get-SmokePageText($Document, [int]$Page) {
+    # The lines of one page of GET /items/{id}/document, whitespace removed.
+    return @(@($Document.lines) | Where-Object { $_.page -eq $Page } | ForEach-Object { ([string]$_.text) -replace "\s", "" })
+}
+
+function Test-SmokeScanWithoutComponent([string]$Base, [string]$DataDir, $CategoryId) {
+    $tag = "[SMOKE-DATA]"
+    $id = Import-SmokeScanPdf $Base $DataDir $CategoryId 13 $tag
+    $item = $Base + $ApiBase + "/items/" + $id
+
+    # The worker may still report "queued" for a moment before it finds that there is no component.
+    $timer = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $status = Get-SmokeJson ($Base + $ApiBase + "/recognition/") 13 $tag
+        $row = @(@($status.items) | Where-Object { $_.item_id -eq $id })
+        if (($row.Count -eq 1 -and $row[0].state -eq "waiting") -or $timer.Elapsed.TotalSeconds -ge 15) { break }
+        Start-Sleep -Seconds 1
+    }
+    $reason = ConvertFrom-SmokeCodePoints $SmokeNeedsComponent
+    if ($status.component_ready -ne $false -or $row.Count -ne 1 -or $row[0].state -ne "waiting" -or $row[0].needs_component -ne $true -or $row[0].reason -cne $reason -or $row[0].done -ne 0 -or $row[0].total -ne 4) {
+        throw (New-SmokeError 13 ("$tag the scanned PDF is not waiting for the component (expected state waiting, needs_component, 0 of 4). Got: " + ($status | ConvertTo-Json -Depth 4 -Compress)))
+    }
+    Write-Host "$tag ok: scanned PDF imported, waiting for the component (4 pages)"
+
+    $page = Get-SmokeJson ($item + "/pages/2") 13 $tag
+    if ($page.page_count -ne 5 -or $page.state -ne "pending" -or -not $page.image_version) {
+        throw (New-SmokeError 13 ("$tag page 2 of the scanned PDF is wrong: " + ($page | ConvertTo-Json -Compress)))
+    }
+    try {
+        $image = Invoke-WebRequest -UseBasicParsing -Uri ($item + "/pages/2/image?v=" + [Uri]::EscapeDataString($page.image_version)) -TimeoutSec 30
+    } catch {
+        throw (New-SmokeError 13 ("$tag the page image request failed (is pdfium in this bundle?): " + $_.Exception.Message))
+    }
+    $bytes = $image.RawContentStream.ToArray()
+    if ([string]$image.Headers["Content-Type"] -notlike "image/jpeg*" -or $bytes.Length -lt 1000 -or $bytes[0] -ne 0xFF -or $bytes[1] -ne 0xD8 -or $bytes[2] -ne 0xFF) {
+        throw (New-SmokeError 13 ("$tag the page image is not a JPEG: " + $image.Headers["Content-Type"] + ", " + $bytes.Length + " bytes"))
+    }
+    Write-Host "$tag ok: page image is a JPEG"
+
+    $corrected = "smoke corrected line"
+    [byte[]]$putBody = [System.Text.Encoding]::ASCII.GetBytes((@{ text = $corrected } | ConvertTo-Json -Compress))
+    try {
+        $saved = Invoke-SmokeHttp ($item + "/pages/2") "Put" "application/json" $putBody
+    } catch {
+        throw (New-SmokeError 13 ("$tag saving a page correction failed: " + $_.Exception.Message))
+    }
+    # Write endpoints are judged by their status code only.
+    if ($saved.Status -lt 200 -or $saved.Status -ge 300) {
+        throw (New-SmokeError 13 ("$tag saving a page correction answered " + $saved.Status + ". Body: " + $saved.Body))
+    }
+    $pageBack = Get-SmokeJson ($item + "/pages/2") 13 $tag
+    $document = Get-SmokeJson ($item + "/document") 13 $tag
+    $second = @(@($document.lines) | Where-Object { $_.page -eq 2 } | ForEach-Object { $_.text })
+    if ($pageBack.text -cne $corrected -or $pageBack.edited -ne $true -or $second.Count -ne 1 -or $second[0] -cne $corrected) {
+        throw (New-SmokeError 13 ("$tag the page correction was not read back (did migration 0005 run in this bundle?). Page: " + ($pageBack | ConvertTo-Json -Compress)))
+    }
+    $first = Get-SmokePageText $document 1
+    if (-not ($first -ccontains (ConvertFrom-SmokeCodePoints $SmokeScanTextPage[0]))) {
+        throw (New-SmokeError 13 "$tag the text layer of page 1 is missing from the document")
+    }
+    $pending = (@($document.pages) | Where-Object { $_.state -eq "pending" } | ForEach-Object { $_.page }) -join ","
+    if ($document.page_count -ne 5 -or $pending -ne "3,4,5") {
+        throw (New-SmokeError 13 ("$tag the document reports page_count " + $document.page_count + " and pending pages '" + $pending + "' (expected 5 and 3,4,5)"))
+    }
+    Write-Host "$tag ok: page correction saved and read back; pages 3-5 still pending"
+}
+
+function Get-SmokePageOffset([string]$DataDir, $ItemId) {
+    # No endpoint returns the offset; read the column from the throw-away database.
+    $code = "import sqlite3,sys; r=sqlite3.connect(sys.argv[1]).execute('select page_offset from pdf_documents where item_id=?',(int(sys.argv[2]),)).fetchone(); print('none' if r is None or r[0] is None else r[0])"
+    try {
+        $output = & python -I -c $code (Join-Path $DataDir "personalkb.db") ([string]$ItemId)
+    } catch {
+        throw (New-SmokeError 15 ("[SMOKE-COMPONENT] cannot run python to read the page offset: " + $_.Exception.Message))
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw (New-SmokeError 15 "[SMOKE-COMPONENT] python failed while reading the page offset")
+    }
+    return ($output | Out-String).Trim()
+}
+
+function Test-SmokeScanRecognition([string]$Base, [string]$DataDir, [int]$TimeoutSeconds) {
+    $tag = "[SMOKE-COMPONENT]"
+    try {
+        $category = Invoke-RestMethod -Uri ($Base + $ApiBase + "/categories/") -Method Post -ContentType "application/json" -Body (@{ name = "smoke-scan-category" } | ConvertTo-Json -Compress) -TimeoutSec 10
+    } catch {
+        throw (New-SmokeError 15 ("$tag creating a category failed: " + $_.Exception.Message))
+    }
+    $id = Import-SmokeScanPdf $Base $DataDir $category.id 15 $tag
+
+    $timer = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $status = Get-SmokeJson ($Base + $ApiBase + "/recognition/") 15 $tag
+        $row = @(@($status.items) | Where-Object { $_.item_id -eq $id })
+        if ($row.Count -eq 0) { break }
+        if ($row[0].state -eq "failed" -or $row[0].state -eq "stopped") {
+            throw (New-SmokeError 15 ("$tag recognition " + $row[0].state + ": " + $row[0].reason))
+        }
+        if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+            throw (New-SmokeError 15 ("$tag recognition not finished within $TimeoutSeconds seconds (state " + $row[0].state + ", " + $row[0].done + " of " + $row[0].total + "): " + $row[0].reason))
+        }
+        Start-Sleep -Seconds 1
+    }
+
+    $item = $Base + $ApiBase + "/items/" + $id
+    $document = Get-SmokeJson ($item + "/document") 15 $tag
+    $left = @(@($document.pages) | Where-Object { $null -ne $_ })
+    if ($document.page_count -ne 5 -or $left.Count -ne 0) {
+        throw (New-SmokeError 15 ("$tag after recognition: page_count " + $document.page_count + ", pages still listed: " + ($left | ConvertTo-Json -Compress)))
+    }
+    $first = Get-SmokePageText $document 1
+    foreach ($hex in $SmokeScanTextPage) {
+        if (-not ($first -ccontains (ConvertFrom-SmokeCodePoints $hex))) {
+            throw (New-SmokeError 15 "$tag a line of the text layer (page 1) is missing")
+        }
+    }
+    for ($i = 0; $i -lt $SmokeScanPages.Count; $i++) {
+        $number = $i + 2
+        $lines = Get-SmokePageText $document $number
+        $exact = @($SmokeScanPages[$i] | Where-Object { $lines -ccontains (ConvertFrom-SmokeCodePoints $_) }).Count
+        if ($exact -lt $SmokeScanMinExactLines) {
+            throw (New-SmokeError 15 ("$tag page $number has only $exact of " + $SmokeScanPages[$i].Count + " expected lines (" + $lines.Count + " lines read)"))
+        }
+        if (@($lines | Where-Object { $_ -match "^\d{1,3}$" }).Count -ne 0) {
+            throw (New-SmokeError 15 "$tag the printed page number is still in the text of page $number")
+        }
+    }
+    $sideways = Get-SmokeJson ($item + "/pages/5") 15 $tag
+    if ($sideways.rotation -ne 90) {
+        throw (New-SmokeError 15 ("$tag page 5 was not turned upright: rotation " + $sideways.rotation + " (expected 90)"))
+    }
+    $offset = Get-SmokePageOffset $DataDir $id
+    if ($offset -ne "2") {
+        throw (New-SmokeError 15 ("$tag the page number offset is '" + $offset + "' (expected 2)"))
+    }
+    Write-Host "$tag ok: scanned PDF recognized and read back (5 pages, page 5 turned, offset 2)"
+}
+
+function Test-PackagedComponent([string]$Exe, [string]$Version, [int]$TimeoutSeconds, [int]$InstallTimeoutSeconds, [string]$Zip) {
     $server = Start-SmokeServer $Exe $Version $TimeoutSeconds
     try {
         $base = $server.Base
         $folder = Join-Path $server.DataDir "ocr"
         Assert-SmokeComponentState $base "not_installed"
 
-        try {
-            $started = Invoke-SmokeHttp ($base + $ApiBase + "/components/ocr") "Put" $null $null
-        } catch {
-            throw (New-SmokeError 15 ("[SMOKE-COMPONENT] PUT /components/ocr failed: " + $_.Exception.Message))
-        }
-        if ($started.Status -ne 202) {
-            throw (New-SmokeError 15 ("[SMOKE-COMPONENT] PUT /components/ocr answered " + $started.Status + " (expected 202). Body: " + $started.Body))
+        if ($Zip -ne "") {
+            # Manual installation: unpack next to the data, with the app running.
+            try {
+                Expand-Archive -LiteralPath $Zip -DestinationPath $server.DataDir
+            } catch {
+                throw (New-SmokeError 15 ("[SMOKE-COMPONENT] unpacking " + $Zip + " failed: " + $_.Exception.Message))
+            }
+            Assert-SmokeComponentState $base "installed"
+        } else {
+            try {
+                $started = Invoke-SmokeHttp ($base + $ApiBase + "/components/ocr") "Put" $null $null
+            } catch {
+                throw (New-SmokeError 15 ("[SMOKE-COMPONENT] PUT /components/ocr failed: " + $_.Exception.Message))
+            }
+            if ($started.Status -ne 202) {
+                throw (New-SmokeError 15 ("[SMOKE-COMPONENT] PUT /components/ocr answered " + $started.Status + " (expected 202). Body: " + $started.Body))
+            }
+
+            $timer = [System.Diagnostics.Stopwatch]::StartNew()
+            while ($true) {
+                $component = Get-SmokeComponent $base
+                if ($null -eq $component.job) { break }
+                if ($timer.Elapsed.TotalSeconds -ge $InstallTimeoutSeconds) {
+                    throw (New-SmokeError 15 ("[SMOKE-COMPONENT] not installed within $InstallTimeoutSeconds seconds (phase " + $component.job.phase + ", " + $component.job.done_bytes + " of " + $component.job.total_bytes + " bytes)"))
+                }
+                Start-Sleep -Seconds 1
+            }
+            if ($component.error -or $component.state -ne "installed" -or $null -eq $component.installed_version) {
+                throw (New-SmokeError 15 ("[SMOKE-COMPONENT] installation failed: state '" + $component.state + "', error: " + $component.error + " stderr: " + (Get-Content -LiteralPath $server.LogErr -Raw -ErrorAction SilentlyContinue)))
+            }
+            if (-not (Test-Path -LiteralPath (Join-Path $folder "pkb-ocr.exe") -PathType Leaf)) {
+                throw (New-SmokeError 15 ("[SMOKE-COMPONENT] state is installed but pkb-ocr.exe is not in " + $folder))
+            }
+            Write-Host ("[SMOKE-COMPONENT] ok: downloaded, verified, self-tested and installed version " + $component.installed_version)
         }
 
-        $timer = [System.Diagnostics.Stopwatch]::StartNew()
-        while ($true) {
-            $component = Get-SmokeComponent $base
-            if ($null -eq $component.job) { break }
-            if ($timer.Elapsed.TotalSeconds -ge $InstallTimeoutSeconds) {
-                throw (New-SmokeError 15 ("[SMOKE-COMPONENT] not installed within $InstallTimeoutSeconds seconds (phase " + $component.job.phase + ", " + $component.job.done_bytes + " of " + $component.job.total_bytes + " bytes)"))
-            }
-            Start-Sleep -Seconds 1
-        }
-        if ($component.error -or $component.state -ne "installed" -or $null -eq $component.installed_version) {
-            throw (New-SmokeError 15 ("[SMOKE-COMPONENT] installation failed: state '" + $component.state + "', error: " + $component.error + " stderr: " + (Get-Content -LiteralPath $server.LogErr -Raw -ErrorAction SilentlyContinue)))
-        }
-        if (-not (Test-Path -LiteralPath (Join-Path $folder "pkb-ocr.exe") -PathType Leaf)) {
-            throw (New-SmokeError 15 ("[SMOKE-COMPONENT] state is installed but pkb-ocr.exe is not in " + $folder))
-        }
-        Write-Host ("[SMOKE-COMPONENT] ok: downloaded, verified, self-tested and installed version " + $component.installed_version)
+        Test-SmokeScanRecognition $base $server.DataDir $InstallTimeoutSeconds
 
         try {
             $removed = Invoke-SmokeHttp ($base + $ApiBase + "/components/ocr") "Delete" $null $null
@@ -403,6 +625,10 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
             throw (New-SmokeError 13 ("[SMOKE-DATA] settings read-back returned text_model '" + $settingsBack.text_model + "'"))
         }
         Write-Host "[SMOKE-DATA] ok: setting text_model written and read back"
+
+        # Scanned PDF without the component: pdfium, migration 0005, waiting state, page image, correction.
+        # It goes before the other document imports: they all need the 0005 tables, and this message names them.
+        Test-SmokeScanWithoutComponent $base $dataDir $created.id
 
         # Document import: write a tiny ASCII text file, scan it, import it, read it back. The source folder is
         # inside the throw-away data directory but outside the knowledge base folder.
@@ -600,6 +826,13 @@ function Invoke-Smoke {
         throw (New-SmokeError 2 "[SMOKE-USAGE] executable not found: $ExePath")
     }
     $exe = (Resolve-Path -LiteralPath $ExePath).Path
+    $zip = ""
+    if ($ComponentZip -ne "") {
+        if ($Stage -ne "Component" -or -not (Test-Path -LiteralPath $ComponentZip -PathType Leaf)) {
+            throw (New-SmokeError 2 "[SMOKE-USAGE] -ComponentZip needs -Stage Component and an existing zip: $ComponentZip")
+        }
+        $zip = (Resolve-Path -LiteralPath $ComponentZip).Path
+    }
     # The Version stage only reads the bundle, imports the app and prints; it writes nothing. The Server and
     # Component stages each get a throw-away data directory of their own.
     if ($Stage -eq "All" -or $Stage -eq "Version") {
@@ -607,8 +840,8 @@ function Invoke-Smoke {
         Test-PackagedVersion $exe $ExpectedVersion
     }
     if ($Stage -eq "All" -or $Stage -eq "Server") { Test-PackagedServer $exe $ExpectedVersion $StartupTimeoutSeconds }
-    # Not part of All: it downloads the published component.
-    if ($Stage -eq "Component") { Test-PackagedComponent $exe $ExpectedVersion $StartupTimeoutSeconds $ComponentTimeoutSeconds }
+    # Not part of All: it downloads the published component (or unpacks -ComponentZip).
+    if ($Stage -eq "Component") { Test-PackagedComponent $exe $ExpectedVersion $StartupTimeoutSeconds $ComponentTimeoutSeconds $zip }
     return 0
 }
 

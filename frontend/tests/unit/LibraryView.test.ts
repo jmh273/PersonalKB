@@ -12,6 +12,12 @@ vi.mock('../../src/services/api', () => ({
   moveItem: vi.fn(),
   deleteItem: vi.fn(),
   updateItemFromSource: vi.fn(),
+  previewUpdate: vi.fn(),
+}))
+
+vi.mock('../../src/services/recognition', () => ({
+  getRecognitionStatus: vi.fn(),
+  recognizeDocument: vi.fn(),
 }))
 
 vi.mock('../../src/services/indexing', () => ({
@@ -20,6 +26,8 @@ vi.mock('../../src/services/indexing', () => ({
 
 import * as api from '../../src/services/api'
 import * as indexing from '../../src/services/indexing'
+import * as recognition from '../../src/services/recognition'
+import type { RecognitionItem } from '../../src/services/recognition'
 import type { IndexStatus } from '../../src/services/indexing'
 import type { Item } from '../../src/services/api'
 import { createAppRouter } from '../../src/router'
@@ -27,6 +35,21 @@ import LibraryView from '../../src/views/LibraryView.vue'
 
 const m = vi.mocked(api)
 const ix = vi.mocked(indexing)
+const rc = vi.mocked(recognition)
+
+function recog(over: Partial<RecognitionItem> = {}): RecognitionItem {
+  return {
+    item_id: 1,
+    state: 'running',
+    done: 12,
+    total: 71,
+    reason: null,
+    needs_component: false,
+    ...over,
+  }
+}
+
+const recogStatus = (...items: RecognitionItem[]) => ({ component_ready: true, items })
 
 function status(over: Partial<IndexStatus> = {}): IndexStatus {
   return {
@@ -47,11 +70,17 @@ function item(over: Partial<Item> & { id: number }): Item {
     duration_s: 2530.5,
     timed: true,
     source_changed: false,
+    edited_pages: 0,
     ...over,
   }
 }
 
-async function mountView(items: Item[], url = '/', opts: { keepIndex?: boolean } = {}) {
+async function mountView(
+  items: Item[],
+  url = '/',
+  opts: { keepIndex?: boolean; keepRecognition?: boolean } = {},
+) {
+  if (!opts.keepRecognition) rc.getRecognitionStatus.mockResolvedValue(recogStatus())
   m.listCategories.mockResolvedValue([
     { id: 1, name: '會議', item_count: items.length, has_graph: false },
     { id: 2, name: '講座', item_count: 0, has_graph: false },
@@ -349,6 +378,7 @@ describe('LibraryView 左欄只選取(settings-tabs)', () => {
 describe('LibraryView 概念圖入口(knowledge-graph)', () => {
   async function mountWithGraph(hasGraph: boolean, url: string) {
     ix.getIndexStatus.mockResolvedValue(status())
+    rc.getRecognitionStatus.mockResolvedValue(recogStatus())
     m.listCategories.mockResolvedValue([
       { id: 1, name: '中醫', item_count: 0, has_graph: hasGraph },
       { id: 2, name: '會議', item_count: 0, has_graph: false },
@@ -401,5 +431,219 @@ describe('LibraryView 概念圖入口(knowledge-graph)', () => {
   it('選「全部」→ 不顯示(即使有分類有概念圖)', async () => {
     const wrapper = await mountWithGraph(true, '/')
     expect(wrapper.find('[data-testid="concept-graph-link"]').exists()).toBe(false)
+  })
+})
+
+describe('LibraryView 辨識狀態(pdf-ocr)', () => {
+  const doc = (id: number, over: Partial<Item> = {}) =>
+    item({ id, kind: 'document', doc_type: 'pdf', timed: false, duration_s: null, ...over })
+  const tag = '[data-testid="tag-recognition"]'
+
+  async function withRecognition(entry: RecognitionItem, over: Partial<Item> = {}) {
+    rc.getRecognitionStatus.mockResolvedValue(recogStatus(entry))
+    return mountView([doc(1, over), doc(2)], '/', { keepRecognition: true })
+  }
+
+  it('辨識中顯示進度;同一筆不顯示索引標記,別筆照常', async () => {
+    ix.getIndexStatus.mockResolvedValue(
+      status({
+        items: [
+          { item_id: 1, state: 'queued', reason: null },
+          { item_id: 2, state: 'stale', reason: null },
+        ],
+      }),
+    )
+    rc.getRecognitionStatus.mockResolvedValue(recogStatus(recog()))
+    const { wrapper } = await mountView([doc(1), doc(2)], '/', {
+      keepIndex: true,
+      keepRecognition: true,
+    })
+    expect(wrapper.get(`[data-testid="item-1"] ${tag}`).text()).toBe('辨識中 12/71')
+    expect(wrapper.find('[data-testid="item-1"] [data-testid="tag-index"]').exists()).toBe(false)
+    expect(wrapper.find(`[data-testid="item-2"] ${tag}`).exists()).toBe(false)
+    expect(wrapper.get('[data-testid="item-2"] [data-testid="tag-index"]').text()).toBe('索引過期')
+    wrapper.unmount()
+  })
+
+  it('排隊中也顯示「辨識中」', async () => {
+    const { wrapper } = await withRecognition(recog({ state: 'queued', done: 0, total: 3 }))
+    expect(wrapper.get(tag).text()).toBe('辨識中 0/3')
+    wrapper.unmount()
+  })
+
+  it('需要元件 → 原因是連到「元件」頁籤的連結', async () => {
+    const { wrapper } = await withRecognition(
+      recog({ state: 'waiting', done: 0, reason: '需要辨識元件', needs_component: true }),
+    )
+    expect(wrapper.get(tag).text()).toBe('需要辨識元件')
+    expect(wrapper.get(tag).attributes('href')).toBe('/settings?tab=components')
+  })
+
+  it('不支援的環境 → 只有原因,沒有連結', async () => {
+    const { wrapper } = await withRecognition(
+      recog({ state: 'waiting', reason: '這個環境不能辨識掃描頁' }),
+    )
+    expect(wrapper.get(tag).text()).toBe('這個環境不能辨識掃描頁')
+    expect(wrapper.get(tag).attributes('href')).toBeUndefined()
+  })
+
+  it('失敗 → 顯示原因;⋯ 有「重試辨識」,只重試失敗的頁並重讀狀態', async () => {
+    rc.recognizeDocument.mockResolvedValue(undefined)
+    const { wrapper } = await withRecognition(
+      recog({ state: 'failed', reason: '辨識失敗:第 3 頁' }),
+    )
+    expect(wrapper.get(tag).text()).toBe('辨識失敗:第 3 頁')
+    await wrapper.get('[data-testid="item-menu-1"]').trigger('click')
+    rc.getRecognitionStatus.mockResolvedValue(recogStatus(recog({ state: 'queued', done: 2, total: 3 })))
+    await wrapper.get('[data-testid="item-retry-1"]').trigger('click')
+    await flushPromises()
+    expect(rc.recognizeDocument).toHaveBeenCalledWith(1, 'failed')
+    expect(wrapper.get(tag).text()).toBe('辨識中 2/3')
+    wrapper.unmount()
+  })
+
+  it('元件無法啟動(stopped)有「重試辨識」;辨識中與沒有狀態的項目沒有', async () => {
+    const stopped = await withRecognition(recog({ state: 'stopped', reason: '辨識元件無法啟動' }))
+    await stopped.wrapper.get('[data-testid="item-menu-1"]').trigger('click')
+    expect(stopped.wrapper.find('[data-testid="item-retry-1"]').exists()).toBe(true)
+    await stopped.wrapper.get('[data-testid="item-menu-2"]').trigger('click')
+    expect(stopped.wrapper.find('[data-testid="item-retry-2"]').exists()).toBe(false)
+    const running = await withRecognition(recog())
+    await running.wrapper.get('[data-testid="item-menu-1"]').trigger('click')
+    expect(running.wrapper.find('[data-testid="item-retry-1"]').exists()).toBe(false)
+    running.wrapper.unmount()
+  })
+
+  it('每 2 秒重讀;結束時重讀索引狀態接上「索引中」,之後不再輪詢', async () => {
+    vi.useFakeTimers()
+    const { wrapper } = await withRecognition(recog())
+    expect(rc.getRecognitionStatus).toHaveBeenCalledTimes(1)
+    expect(ix.getIndexStatus).toHaveBeenCalledTimes(1)
+
+    rc.getRecognitionStatus.mockResolvedValue(recogStatus())
+    ix.getIndexStatus.mockResolvedValueOnce(
+      status({
+        items: [{ item_id: 1, state: 'running', reason: null }],
+        job: { running: true, done: 0, total: 1 },
+      }),
+    )
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(rc.getRecognitionStatus).toHaveBeenCalledTimes(2)
+    expect(ix.getIndexStatus).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="item-1"] [data-testid="tag-index"]').text()).toBe('索引中')
+
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(rc.getRecognitionStatus).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('沒有辨識狀態、或只在等待元件 → 不輪詢', async () => {
+    vi.useFakeTimers()
+    const none = await mountView([doc(1)])
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(rc.getRecognitionStatus).toHaveBeenCalledTimes(1)
+    none.wrapper.unmount()
+
+    rc.getRecognitionStatus.mockClear()
+    const waiting = await withRecognition(
+      recog({ state: 'waiting', reason: '需要辨識元件', needs_component: true }),
+    )
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(rc.getRecognitionStatus).toHaveBeenCalledTimes(1)
+    waiting.wrapper.unmount()
+  })
+
+  it('輪詢中一次讀取失敗:保留上一次的狀態,下一次再試', async () => {
+    vi.useFakeTimers()
+    const { wrapper } = await withRecognition(recog())
+    rc.getRecognitionStatus.mockRejectedValueOnce(new Error('連不上'))
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="recognition-error"]').text()).toBe('連不上')
+    expect(wrapper.get(tag).text()).toBe('辨識中 12/71')
+    rc.getRecognitionStatus.mockResolvedValue(recogStatus(recog({ done: 30 })))
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(wrapper.get(tag).text()).toBe('辨識中 30/71')
+    expect(wrapper.find('[data-testid="recognition-error"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('離開頁面後不再輪詢', async () => {
+    vi.useFakeTimers()
+    const { wrapper } = await withRecognition(recog())
+    wrapper.unmount()
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(rc.getRecognitionStatus).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('LibraryView 更新前的預先檢查(pdf-ocr)', () => {
+  const edited = () =>
+    item({
+      id: 1,
+      kind: 'document',
+      doc_type: 'pdf',
+      title: '講義',
+      source_changed: true,
+      edited_pages: 2,
+    })
+
+  async function askUpdate(wrapper: Awaited<ReturnType<typeof mountView>>['wrapper']) {
+    await wrapper.get('[data-testid="item-menu-1"]').trigger('click')
+    await wrapper.get('[data-testid="item-update-1"]').trigger('click')
+  }
+
+  it('edited_pages 為 0 → 不呼叫預先檢查,確認框只有標題', async () => {
+    const { wrapper } = await mountView([item({ id: 1, title: '講義', source_changed: true })])
+    await askUpdate(wrapper)
+    await flushPromises()
+    expect(m.previewUpdate).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-testid="confirm-target"]').text()).toBe('講義')
+  })
+
+  it('比對中按鈕停用;有會失去的頁 → 寫出頁碼,確認時帶同一份清單', async () => {
+    let release: (v: { lost_edited_pages: number[] }) => void = () => undefined
+    m.previewUpdate.mockReturnValue(new Promise((r) => (release = r)))
+    m.updateItemFromSource.mockResolvedValue(edited())
+    const { wrapper } = await mountView([edited()])
+    await askUpdate(wrapper)
+    const button = wrapper.get('[data-testid="item-update-1"]')
+    expect(button.text()).toBe('比對中…')
+    expect(button.attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="confirm-target"]').exists()).toBe(false)
+
+    release({ lost_edited_pages: [12, 30] })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="confirm-target"]').text()).toBe(
+      '講義:第 12、30 頁修正過的文字會清除',
+    )
+    expect(m.updateItemFromSource).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="confirm-ok"]').trigger('click')
+    await flushPromises()
+    expect(m.updateItemFromSource).toHaveBeenCalledWith(1, [12, 30])
+  })
+
+  it('沒有會失去的頁 → 確認框與現行相同,更新不帶清單', async () => {
+    m.previewUpdate.mockResolvedValue({ lost_edited_pages: [] })
+    m.updateItemFromSource.mockResolvedValue(edited())
+    const { wrapper } = await mountView([edited()])
+    await askUpdate(wrapper)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="confirm-target"]').text()).toBe('講義')
+    await wrapper.get('[data-testid="confirm-ok"]').trigger('click')
+    await flushPromises()
+    expect(m.updateItemFromSource).toHaveBeenCalledWith(1)
+  })
+
+  it('預先檢查失敗 → 顯示原因,沒有確認框', async () => {
+    m.previewUpdate.mockRejectedValue(new Error('來源檔不存在'))
+    const { wrapper } = await mountView([edited()])
+    await askUpdate(wrapper)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="error"]').text()).toBe('來源檔不存在')
+    expect(wrapper.find('[data-testid="confirm-target"]').exists()).toBe(false)
+    expect(m.updateItemFromSource).not.toHaveBeenCalled()
   })
 })

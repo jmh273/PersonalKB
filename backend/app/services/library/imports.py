@@ -204,11 +204,14 @@ async def import_groups(
     return results
 
 
-async def update_from_source(db: AsyncSession, item_id: int) -> Item:
+async def update_from_source(
+    db: AsyncSession, item_id: int, confirmed: list[int] | None = None
+) -> Item:
     """以來源目前的檔案覆寫知識庫內這組檔案;失敗 → 回到更新前(檔案與紀錄)。"""
     existing_item = await db.get(Item, item_id)
     if existing_item is not None and existing_item.kind == "document":
-        return await doc_imports.update_document(db, item_id)  # 文件有自己的更新流程(拿同一把鎖)
+        # 文件有自己的更新流程(拿同一把鎖)
+        return await doc_imports.update_document(db, item_id, confirmed)
     async with kb_lock():
         item = await db.get(Item, item_id)
         if item is None or item.kind != "recording":

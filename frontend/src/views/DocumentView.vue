@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import Breadcrumb from '../components/Breadcrumb.vue'
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import PageEditor from '../components/PageEditor.vue'
+import RecognitionStatus from '../components/RecognitionStatus.vue'
+import { useRecognitionStatus } from '../composables/useRecognitionStatus'
 import { getItem } from '../services/api'
 import type { Item } from '../services/api'
 import { getDocument, originalUrl } from '../services/documents'
-import type { DocumentRead } from '../services/documents'
+import type { DocLine, DocPageNote, DocumentRead } from '../services/documents'
+import { recognizeDocument } from '../services/recognition'
 import { useLibraryStore } from '../stores/library'
 import { parseLineRange } from '../utils/lineRange'
 
@@ -21,6 +25,9 @@ const loadError = ref('')
 const root = ref<HTMLElement | null>(null)
 const menuOpen = ref(false)
 const confirmingDelete = ref(false)
+const confirmingRecognize = ref(false)
+const actionError = ref('')
+const editor = ref<InstanceType<typeof PageEditor> | null>(null)
 
 function queryValue(key: 'from' | 'to'): string | undefined {
   const raw = route.query[key]
@@ -38,16 +45,106 @@ function highlighted(no: number): boolean {
   return r !== null && no >= r.from && no <= r.to
 }
 
-// 第 2 頁起,每頁的第一行之前放分隔
-function pageBreak(index: number): number | null {
-  const lines = doc.value?.lines ?? []
-  const page = lines[index]?.page ?? null
-  if (page === null || page <= 1) return null
-  const prev = index > 0 ? (lines[index - 1]?.page ?? null) : null
-  return page !== prev ? page : null
+function noteText(note: DocPageNote): string {
+  if (note.state === 'pending') return '等待辨識'
+  if (note.state === 'no_text') return '沒有文字'
+  return note.reason ? `辨識失敗:${note.reason}` : '辨識失敗'
 }
 
+type Block = { key: string; page: number; note: string } | { key: string; line: DocLine }
+
+// 分隔:第 2 頁起每頁的第一行之前;還沒有文字的頁(含第 1 頁)也標頁碼並說明
+const blocks = computed<Block[]>(() => {
+  const notes = new Map((doc.value?.pages ?? []).map((n) => [n.page, noteText(n)]))
+  const unshown = [...notes.keys()].sort((a, b) => a - b)
+  const out: Block[] = []
+  const mark = (page: number) =>
+    out.push({ key: `page-${page}`, page, note: notes.get(page) ?? '' })
+  let prev: number | null = null
+  for (const line of doc.value?.lines ?? []) {
+    const page = line.page
+    if (page !== null && page !== prev) {
+      while (unshown.length && unshown[0]! < page) mark(unshown.shift()!)
+      if (unshown[0] === page) unshown.shift()
+      if (page > 1 || notes.has(page)) mark(page)
+    }
+    out.push({ key: `line-${line.no}`, line })
+    prev = page
+  }
+  unshown.forEach(mark)
+  return out
+})
+
 const isPdf = computed(() => doc.value?.doc_type === 'pdf')
+
+// ?edit=<頁>:PDF 才有修正畫面
+const editPage = computed(() => {
+  const raw = route.query.edit
+  const page = Number(Array.isArray(raw) ? raw[0] : raw)
+  return isPdf.value && Number.isInteger(page) && page > 0 ? page : null
+})
+
+const {
+  status: recognitionStatus,
+  items: recognition,
+  error: recognitionError,
+  refresh: refreshRecognition,
+} = useRecognitionStatus((finished) => {
+  if (finished.includes(itemId.value)) void reloadDocument()
+})
+const componentReady = computed(() => recognitionStatus.value?.component_ready === true)
+const entry = computed(() => recognition.value[itemId.value])
+
+let documentToken = 0
+async function reloadDocument(): Promise<void> {
+  const mine = ++documentToken
+  try {
+    const next = await getDocument(itemId.value)
+    if (mine === documentToken) doc.value = next
+  } catch (e) {
+    actionError.value = e instanceof Error ? e.message : String(e)
+  }
+}
+
+function goPage(page: number): void {
+  void router.push({ query: { ...route.query, edit: String(page) } })
+}
+
+function leaveEditor(): void {
+  const query = { ...route.query }
+  delete query.edit
+  void router.push({ query })
+}
+
+function openEditor(): void {
+  menuOpen.value = false
+  goPage(1)
+}
+
+// 從修正畫面回來:重讀內容,捲到剛才那一頁
+watch(editPage, async (page, previous) => {
+  if (page !== null || previous === null || route.name !== 'document') return
+  await reloadDocument()
+  await nextTick()
+  root.value?.querySelector(`[data-page="${previous}"]`)?.scrollIntoView({ block: 'start' })
+})
+
+function askRecognize(): void {
+  menuOpen.value = false
+  confirmingRecognize.value = true
+}
+
+async function confirmRecognize(): Promise<void> {
+  confirmingRecognize.value = false
+  actionError.value = ''
+  try {
+    await recognizeDocument(itemId.value, 'all')
+  } catch (e) {
+    actionError.value = e instanceof Error ? e.message : String(e)
+    return
+  }
+  await Promise.all([refreshRecognition(), reloadDocument(), editor.value?.reload()])
+}
 
 async function load(): Promise<void> {
   loadError.value = ''
@@ -63,6 +160,7 @@ async function load(): Promise<void> {
     loadError.value = e instanceof Error ? e.message : String(e)
     return
   }
+  if (isPdf.value) void refreshRecognition()
   await nextTick()
   const r = range.value
   if (r) {
@@ -88,10 +186,14 @@ async function confirmDelete(): Promise<void> {
   confirmingDelete.value = false
   if (!item.value) return
   const deleted = await store.removeItem(item.value.id)
-  if (deleted) await router.push('/')
+  if (!deleted) return
+  editor.value?.discard()
+  await router.push('/')
 }
 
-const error = computed(() => loadError.value || store.error)
+const error = computed(
+  () => loadError.value || actionError.value || store.error || recognitionError.value,
+)
 </script>
 
 <template>
@@ -109,6 +211,17 @@ const error = computed(() => loadError.value || store.error)
                 {{ category.name }}
               </option>
             </select>
+            <template v-if="isPdf">
+              <button type="button" data-testid="edit-text-btn" @click="openEditor">修正文字</button>
+              <button
+                type="button"
+                data-testid="rerecognize-btn"
+                :disabled="!componentReady"
+                @click="askRecognize"
+              >
+                重新辨識
+              </button>
+            </template>
             <button type="button" data-testid="delete-btn" @click="confirmingDelete = true; menuOpen = false">
               刪除
             </button>
@@ -122,25 +235,54 @@ const error = computed(() => loadError.value || store.error)
           data-testid="open-original"
           >開啟原檔</a
         >
+        <RecognitionStatus v-if="entry" :entry="entry" />
       </header>
 
-      <div v-if="doc" class="lines">
-        <template v-for="(line, index) in doc.lines" :key="line.no">
-          <div v-if="pageBreak(index) !== null" class="page-break" data-testid="page-break">
-            第 {{ pageBreak(index) }} 頁
+      <PageEditor
+        v-if="doc && editPage !== null"
+        ref="editor"
+        :item-id="item.id"
+        :page="editPage"
+        :page-count="doc.page_count"
+        :component-ready="componentReady"
+        :item-state="entry?.state"
+        @go="goPage"
+        @done="leaveEditor"
+        @changed="refreshRecognition"
+      />
+      <div v-else-if="doc" class="lines">
+        <template v-for="block in blocks" :key="block.key">
+          <div
+            v-if="!('line' in block)"
+            class="page-break"
+            :data-page="block.page"
+            data-testid="page-break"
+          >
+            第 {{ block.page }} 頁<span v-if="block.note" data-testid="page-note">{{
+              ` ${block.note}`
+            }}</span>
           </div>
           <div
+            v-else
             class="line"
             :class="{
-              heading: line.heading_level !== null,
-              hl: highlighted(line.no),
+              heading: block.line.heading_level !== null,
+              hl: highlighted(block.line.no),
             }"
-            :data-line="line.no"
+            :data-line="block.line.no"
+            :data-page="block.line.page"
             data-testid="line"
-          >{{ line.text }}</div>
+          >{{ block.line.text }}</div>
         </template>
       </div>
 
+      <ConfirmDialog
+        v-if="confirmingRecognize"
+        :target="item.title"
+        confirm-label="重新辨識"
+        @confirm="confirmRecognize"
+        @cancel="confirmingRecognize = false"
+      />
       <ConfirmDialog
         v-if="confirmingDelete"
         :target="item.title"

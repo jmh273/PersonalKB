@@ -1,6 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { formatDate, formatDuration, formatMegabytes, formatMs } from '../../src/utils/format'
+import {
+  formatDate,
+  formatDuration,
+  formatMegabytes,
+  formatMs,
+  formatPageList,
+} from '../../src/utils/format'
 
 describe('formatDate', () => {
   it('只切字串取日期', () => {
@@ -39,5 +45,15 @@ describe('formatMegabytes', () => {
     expect(formatMegabytes(1572864)).toBe('2 MB')
     expect(formatMegabytes(1572863)).toBe('1 MB')
     expect(formatMegabytes(0)).toBe('0 MB')
+  })
+})
+
+describe('formatPageList', () => {
+  it('10 頁以內全列;超過用「等共 N 頁」', () => {
+    expect(formatPageList([3])).toBe('第 3 頁')
+    expect(formatPageList([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])).toBe('第 1、2、3、4、5、6、7、8、9、10 頁')
+    expect(formatPageList([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])).toBe(
+      '第 1、2、3、4、5、6、7、8、9、10 等共 11 頁',
+    )
   })
 })

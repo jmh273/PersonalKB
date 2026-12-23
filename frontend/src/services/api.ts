@@ -25,6 +25,8 @@ export interface Item {
   duration_s: number | null
   timed: boolean
   source_changed: boolean
+  // 使用者修正過或手動轉過的 PDF 頁數;更新前要不要先做預先檢查看它
+  edited_pages: number
 }
 
 export interface Cue {
@@ -101,8 +103,18 @@ export function deleteItem(id: number): Promise<void> {
   return request<void>(`/items/${id}`, { method: 'DELETE' })
 }
 
-export function updateItemFromSource(id: number): Promise<Item> {
-  return request<Item>(`/items/${id}/update-from-source`, { method: 'POST' })
+// lostEditedPages:使用者確認過「會失去修正」的舊頁碼;沒帶時後端視為空清單
+export function updateItemFromSource(id: number, lostEditedPages?: number[]): Promise<Item> {
+  return request<Item>(
+    `/items/${id}/update-from-source`,
+    lostEditedPages
+      ? jsonBody('POST', { lost_edited_pages: lostEditedPages })
+      : { method: 'POST' },
+  )
+}
+
+export function previewUpdate(id: number): Promise<{ lost_edited_pages: number[] }> {
+  return request<{ lost_edited_pages: number[] }>(`/items/${id}/update-preview`, { method: 'POST' })
 }
 
 // 音訊由 <audio src> 直接載入(瀏覽器自己送 Range),不經 fetch。

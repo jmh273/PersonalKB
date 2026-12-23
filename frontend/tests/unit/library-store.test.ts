@@ -28,6 +28,7 @@ function item(id: number, title: string, categoryId: number) {
     duration_s: null,
     timed: true,
     source_changed: false,
+    edited_pages: 0,
   }
 }
 

@@ -31,10 +31,20 @@ export interface DocLine {
   heading_level: number | null
 }
 
+// 需要說明的頁(還沒有文字或辨識中);blank 不列
+export interface DocPageNote {
+  page: number
+  state: 'pending' | 'failed' | 'no_text'
+  reason: string | null
+}
+
 export interface DocumentRead {
   doc_type: DocType
   title: string
   lines: DocLine[]
+  // 非 PDF 為空清單與 null
+  pages: DocPageNote[]
+  page_count: number | null
 }
 
 // 🔴 集合路徑結尾帶斜線(同 api.ts 的理由)。

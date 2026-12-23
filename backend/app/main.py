@@ -1,3 +1,8 @@
+import asyncio
+import sys
+import traceback
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Depends, FastAPI
@@ -15,9 +20,32 @@ from app.config import settings
 from app.database import get_db
 from app.routers import api_router
 from app.runtime_mode import Mode, current_mode
+from app.services.documents.recognition import worker as recognition_worker
+from app.services.ocr import service as ocr_service
 from app.version import VERSION, resource_path
 
-app = FastAPI(title="個人知識庫 API", version=VERSION)
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """背景辨識的啟動與結束(pdf-ocr D7)。只在 `serve()` 取得監聽埠之後執行,第二份程式走不到這裡。"""
+    replanning: asyncio.Task[None] | None = None
+    try:
+        await recognition_worker.recover()
+        await recognition_worker.resume()
+        replanning = asyncio.create_task(recognition_worker.replan_outdated())
+    except Exception:  # noqa: BLE001 - 續做失敗不擋啟動
+        print("[recognition] startup failed:\n" + traceback.format_exc(), file=sys.stderr)
+    try:
+        yield
+    finally:
+        if replanning is not None:
+            replanning.cancel()
+        # 先停排程再結束子行程:反過來的話,被中斷的那一頁會被記成一次失敗
+        await recognition_worker.stop()
+        ocr_service.shutdown()  # 否則預設執行緒池會等當下那一頁做完,程式才結束
+
+
+app = FastAPI(title="個人知識庫 API", version=VERSION, lifespan=lifespan)
 
 
 def allowed_hosts() -> list[str]:

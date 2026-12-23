@@ -3,8 +3,12 @@
 預期值依規則手算:每頁一行 26 字的 PDF → 每頁一段;docx/md 依標題分節;txt 兩個短段落合成一段(遠小於 500 字)。
 """
 
+import ast
+import asyncio
+import hashlib
 import io
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -14,10 +18,17 @@ from sqlalchemy import select
 
 from app.database import async_session_factory
 from app.models import Item, ItemIndex, Segment
+from app.services.documents.model import ExtractedDoc
+from app.services.documents.recognition import worker
 from app.services.index import doc_segmenter, jobs, state
+from app.services.index import segments as segments_service
+from app.services.index.segmenter import SegmentDraft
+from tests.fakes.fake_ocr import FakeOcr, fake_pdf
 from tests.fakes.fake_transport import FakeTransport, hash_vector
-from tests.unit.doc_helpers import ITEMS, STAMP_NS, import_doc, write_doc
+from tests.unit.doc_helpers import ITEMS, STAMP_NS, import_doc, sha, write_doc
 from tests.unit.pdf_fixture import ascii_pdf, cjk_identity_pages_pdf
+from tests.unit.recognition_helpers import TEXT_1, add_pdf, mixed_pdf, rows, set_page
+from tests.unit.scan_fixture import build_pdf
 from tests.unit.vt_fixture import new_category
 
 KEY = "k" * 35 + "WXYZ"
@@ -198,28 +209,203 @@ async def test_pdf_indexed_by_the_previous_extractor_is_stale_until_recomputed(
     assert [s.page for s in await _segments(pdf_id)] == [1, 2, 3]
 
 
-async def test_recompute_fails_with_a_reason_when_the_new_rules_cannot_read_the_pdf_and_keeps_item_and_file(
-    client: AsyncClient, tmp_path: Path, kb_dir: Path, indexed: FakeTransport
-) -> None:
-    """kb-index「新規則下抽取失敗」:pdf/2 的既有項目,原檔現在整份抽出亂碼 → 重算後索引失敗並附原因,項目與原檔保留。"""
-    category = await new_category(client, "di-新規則失敗")
-    pdf_id = await _import_and_index(client, tmp_path, category, "舊.pdf", ascii_pdf(["Budget review on Wednesday"]))
-    stored = kb_dir / "di-新規則失敗" / "舊.pdf"
-    garbled = cjk_identity_pages_pdf(["कखगघङचछजझञटठडढण"] * 2)  # 新規則下整份無法辨識
-    stored.write_bytes(garbled)
+async def _legacy_pdf_indexed_by_an_old_rule(kb_dir: Path, replaced_with: bytes) -> tuple[int, Path]:
+    """升級前匯入(沒有頁資料)、以舊規則索引過的 PDF,原檔現在是 `replaced_with`。"""
+    stored = await add_pdf(kb_dir, ascii_pdf(["Budget review on Wednesday"]), "舊", planned=False)
+    jobs.kick([stored.item_id])
+    await jobs.wait_idle()
+    stored.path.write_bytes(replaced_with)
     async with async_session_factory() as db:
-        row = await db.get(ItemIndex, pdf_id)
+        row = await db.get(ItemIndex, stored.item_id)
         assert row is not None
-        row.segmenter = "pdf/2"  # 模擬升級前索引的項目
+        row.segmenter = "pdf/2"
         await db.commit()
     jobs.rebuild()
     await jobs.wait_idle()
+    return stored.item_id, stored.path
+
+
+async def test_recompute_fails_with_a_reason_when_the_new_rules_cannot_read_the_pdf_and_keeps_item_and_file(
+    client: AsyncClient, kb_dir: Path, indexed: FakeTransport
+) -> None:
+    """kb-index「新規則下抽取失敗」:原檔損毀 → 重算後索引失敗並附原因,項目與原檔保留。"""
+    broken = b"%PDF-1.4\n broken"
+    pdf_id, path = await _legacy_pdf_indexed_by_an_old_rule(kb_dir, broken)
     async with async_session_factory() as db:
         analysis = await state.analyze(db, *jobs.queue_snapshot())
-        assert await db.get(Item, pdf_id) is not None  # 項目紀錄保留
+        assert await db.get(Item, pdf_id) is not None
     info = analysis.items[pdf_id]
     assert info.state == "failed"
-    assert info.reason is not None and "舊.pdf" in info.reason and "無法辨識" in info.reason
+    assert info.reason is not None and "舊.pdf" in info.reason and "無法讀取" in info.reason
     assert info.usable is False
     assert (await _index_row(pdf_id)).error_code == "source_unreadable"
-    assert stored.read_bytes() == garbled  # 知識庫內原檔保留、沒被刪或改
+    assert path.read_bytes() == broken
+
+
+async def test_new_rules_reading_every_page_as_garbled_queue_them_for_recognition(
+    client: AsyncClient, kb_dir: Path, indexed: FakeTransport
+) -> None:
+    """kb-index「新規則下整份抽出亂碼」:各頁待辨識、亂碼不進段落、項目與原檔保留。"""
+    garbled = cjk_identity_pages_pdf(["कखगघङचछजझञटठडढण"] * 2)
+    pdf_id, path = await _legacy_pdf_indexed_by_an_old_rule(kb_dir, garbled)
+    assert [(r.source, r.status) for r in await rows(pdf_id)] == [("ocr", "pending")] * 2
+    assert await _segments(pdf_id) == []
+    assert (await _index_row(pdf_id)).error_code is None
+    assert path.read_bytes() == garbled
+
+
+# --- pdf-ocr D4:檢視、切段、出處行號取自同一份組合結果 ---
+
+
+async def _document_lines(client: AsyncClient, item_id: int) -> list[dict[str, object]]:
+    response = await client.get(f"/api/v1/items/{item_id}/document")
+    assert response.status_code == 200, response.text
+    return list(response.json()["lines"])
+
+
+async def test_mixed_pdf_segments_and_view_share_the_line_numbers(
+    client: AsyncClient, kb_dir: Path, indexed: FakeTransport
+) -> None:
+    stored = await add_pdf(kb_dir, mixed_pdf())
+    await set_page(stored.item_id, 3, status="done", text="辨識一\n\n辨識二\n辨識三")
+    await set_page(stored.item_id, 5, status="done", edited=True, text="修正成一行")
+    jobs.kick([stored.item_id])
+    await jobs.wait_idle()
+    lines = await _document_lines(client, stored.item_id)
+    assert [line["page"] for line in lines] == [1, 1, 2, 2, 3, 3, 3, 4, 4, 5]
+    segments = await _segments(stored.item_id)
+    assert [(s.page, s.line_from, s.line_to) for s in segments] == [
+        (1, 1, 2),
+        (2, 3, 4),
+        (3, 5, 7),
+        (4, 8, 9),
+        (5, 10, 10),
+    ]
+    for segment in segments:
+        assert segment.line_from is not None and segment.line_to is not None
+        picked = [str(x["text"]).strip() for x in lines[segment.line_from - 1 : segment.line_to]]
+        assert segment.text == "\n".join(picked)
+
+
+async def test_an_edit_during_segmentation_is_not_marked_as_current(
+    kb_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stored = await add_pdf(kb_dir, mixed_pdf())
+    await set_page(stored.item_id, 3, status="done", text="舊的文字")
+    original = doc_segmenter.segment_document
+    reached, resume = threading.Event(), threading.Event()
+
+    def stalled(doc: ExtractedDoc, target: int) -> list[SegmentDraft]:
+        reached.set()
+        assert resume.wait(5)
+        return original(doc, target)
+
+    monkeypatch.setattr(doc_segmenter, "segment_document", stalled)
+
+    async def ensure() -> None:
+        async with async_session_factory() as db:
+            await segments_service.ensure_segments(db, stored.item_id)
+
+    task = asyncio.create_task(ensure())
+    assert await asyncio.to_thread(reached.wait, 5)
+    await set_page(stored.item_id, 3, text="新的文字")
+    resume.set()
+    await task
+    async with async_session_factory() as db:
+        item = await db.get(Item, stored.item_id)
+        assert item is not None
+        assert segments_service.needs_resegment(item, await db.get(ItemIndex, stored.item_id))
+
+
+async def test_a_pdf_without_page_data_keeps_the_old_fingerprint_after_indexing(
+    client: AsyncClient, kb_dir: Path, indexed: FakeTransport
+) -> None:
+    stored = await add_pdf(kb_dir, ascii_pdf(["Budget review on Wednesday"]), planned=False)
+    jobs.kick([stored.item_id])
+    await jobs.wait_idle()
+    expected = hashlib.sha256(f"doc|{sha(stored.data)}".encode()).hexdigest()
+    assert (await _index_row(stored.item_id)).source_sha256 == expected
+    assert await _item_state(stored.item_id) == "ready"
+
+
+def test_only_the_listed_modules_extract_text() -> None:
+    """檢視與切段只准經過 `load_document`;射程:看不到動態呼叫。"""
+    names = {"extract_document", "extract_pdf", "read_pdf_pages"}
+    callers: set[tuple[str, str]] = set()
+    app_dir = Path(segments_service.__file__).resolve().parents[2]
+    for path in app_dir.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call | ast.Attribute | ast.Name):
+                continue
+            found = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", None)
+            if found in names:
+                callers.add((path.relative_to(app_dir).as_posix(), found))
+    assert callers == {
+        ("services/documents/extract.py", "extract_pdf"),
+        ("services/documents/extract_pdf.py", "read_pdf_pages"),
+        ("services/documents/item_document.py", "extract_document"),
+        ("services/documents/item_document.py", "read_pdf_pages"),
+        ("services/documents/recognition/plan.py", "read_pdf_pages"),
+        ("services/documents/doc_imports.py", "extract_document"),
+    }
+
+
+async def test_recognising_again_with_the_same_result_recomputes_no_vector(
+    client: AsyncClient, kb_dir: Path, fake_transport: FakeTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert (await client.put("/api/v1/settings/key", json={"key": KEY})).status_code == 200
+    FakeOcr(monkeypatch)
+    stored = await add_pdf(kb_dir, fake_pdf(2))
+    try:
+        worker.enqueue(stored.item_id)
+        await asyncio.wait_for(worker.wait_idle(), 30)
+        await asyncio.wait_for(jobs.wait_idle(), 30)
+        ids = [s.id for s in await _segments(stored.item_id)]
+        assert ids and fake_transport.embed_calls
+        # 之後再索引一筆:否則 SQLite 重切段時會重用同一批段落 id,看不出有沒有被換掉
+        later = await add_pdf(kb_dir, build_pdf([TEXT_1]), "後來的")
+        jobs.kick([later.item_id])
+        await asyncio.wait_for(jobs.wait_idle(), 30)
+        assert max(s.id for s in await _segments(later.item_id)) > max(ids)
+        fake_transport.embed_calls.clear()
+
+        response = await client.put(f"/api/v1/items/{stored.item_id}/recognition", json={"scope": "all"})
+        assert response.status_code == 202
+        await asyncio.wait_for(worker.wait_idle(), 30)
+        await asyncio.wait_for(jobs.wait_idle(), 30)
+        assert [r.status for r in await rows(stored.item_id)] == ["done", "done"]
+        assert len(fake_transport.embed_calls) == 0
+        assert [s.id for s in await _segments(stored.item_id)] == ids
+    finally:
+        await worker.stop()
+
+
+async def test_lines_stay_consistent_when_an_earlier_page_gets_text_later(
+    client: AsyncClient, kb_dir: Path, fake_transport: FakeTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeOcr(monkeypatch)
+    fake.uninstall()
+    stored = await add_pdf(kb_dir, mixed_pdf())
+    # 一頁一段,段落與行號的對應才看得出每一頁
+    monkeypatch.setattr(doc_segmenter, "DOC_TARGET_CHARS", 20)
+
+    async def check() -> dict[int, list[tuple[int, int]]]:
+        jobs.kick([stored.item_id])
+        await asyncio.wait_for(jobs.wait_idle(), 30)
+        lines = await _document_lines(client, stored.item_id)
+        assert [x["no"] for x in lines] == list(range(1, len(lines) + 1))
+        spans: dict[int, list[tuple[int, int]]] = {}
+        for segment in await _segments(stored.item_id):
+            assert segment.page is not None and segment.line_from is not None and segment.line_to is not None
+            picked = lines[segment.line_from - 1 : segment.line_to]
+            assert {x["page"] for x in picked} == {segment.page}
+            assert "".join(str(x["text"]).strip() for x in picked) == segment.text.replace("\n", "")
+            spans.setdefault(segment.page, []).append((segment.line_from, segment.line_to))
+        return spans
+
+    before = await check()
+    assert sorted(before) == [1, 2, 4]
+    await set_page(stored.item_id, 3, status="done", text="第三頁後來才辨識出的預算審查文字")
+    after = await check()
+    assert sorted(after) == [1, 2, 3, 4]
+    assert after[4][0][0] == before[4][0][0] + 1

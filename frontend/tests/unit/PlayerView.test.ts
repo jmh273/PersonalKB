@@ -62,6 +62,7 @@ function item(over: Partial<Item> = {}): Item {
     duration_s: 100,
     timed: true,
     source_changed: false,
+    edited_pages: 0,
     ...over,
   }
 }

@@ -8,6 +8,8 @@ import asyncio
 import hashlib
 import os
 import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from sqlalchemy import select
@@ -18,7 +20,9 @@ from app.schemas.documents import DocImportResult, DocScanResponse, DocSourceFil
 from app.services.documents import doc_names, doc_scan
 from app.services.documents.doc_scan import DocFile, ExistingDoc
 from app.services.documents.extract import extract_document
-from app.services.documents.model import DocType, ExtractedDoc, ExtractError
+from app.services.documents.extract_pdf import page_list
+from app.services.documents.model import DocType, ExtractError
+from app.services.documents.recognition import plan, relocate, store
 from app.services.library import kb_files, layout
 from app.services.library.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.library.kb_location import kb_root
@@ -26,9 +30,13 @@ from app.services.library.locks import kb_lock
 from app.services.library.names import name_key
 from app.services.library.roles import PKB_BAK_SUFFIX, doc_role_of
 from app.services.library.source_scan import SourceError
+from app.services.ocr import service as ocr
 
 REASON_VANISHED = "讀取時來源檔正在變動,請再試一次"
 REASON_PATH_TOO_LONG = "知識庫內的路徑會超過 Windows 260 字元上限,請把檔名改短後再匯入"
+REASON_CHANGED = "知識庫內的檔案在比對期間變動了,請再試一次"
+REASON_LOST_PAGES = "會清除的頁和剛才確認的不同,請重新確認"
+MATCH_ATTEMPTS = 3
 
 
 def _reason_of(exc: BaseException) -> str:
@@ -79,8 +87,18 @@ async def scan(db: AsyncSession, raw_path: str) -> DocScanResponse:
     )
 
 
-def _warning(extracted: ExtractedDoc, original_name: str, adjusted: bool) -> str | None:
-    parts = list(extracted.warnings)
+def _component_note(planned: plan.Plan) -> list[str]:
+    """元件不可用而有待辨識的頁:附註哪幾頁(整份都是就不列)。"""
+    pending = [p.pdf_page for p in planned.pages if p.status == "pending"]
+    found = ocr.availability()
+    if not pending or found.available or found.code == "maintenance":
+        return []
+    listed = "" if len(pending) == len(planned.pages) else page_list(pending)
+    return [f"{listed}需要辨識元件"]
+
+
+def _warning(notes: list[str], original_name: str, adjusted: bool) -> str | None:
+    parts = list(notes)
     if adjusted:
         parts.append(f"檔名已調整,原檔名為「{original_name}」")
     return ";".join(parts) or None
@@ -107,20 +125,25 @@ async def _stage_copy(source: Path, temp: Path, data: bytes) -> kb_files.CopyRes
     return copied
 
 
-async def _read_source(source: Path, filename: str) -> bytes:
-    """更新用:讀來源並確認抽得出文字;來源不在或抽取失敗 → ConflictError(說明原因)。"""
+async def _read_source_bytes(source: Path) -> bytes:
+    """更新用:來源不在或讀不到 → ConflictError。"""
     try:
-        data = await asyncio.to_thread(source.read_bytes)
+        return await asyncio.to_thread(source.read_bytes)
     except FileNotFoundError as exc:
         raise ConflictError(f"來源檔不存在:{source}") from exc
     except OSError as exc:
         raise ConflictError(f"無法讀取來源檔 {source}:{exc.strerror or exc}") from exc
-    doc_type: DocType = doc_scan.SUPPORTED_EXTENSIONS[os.path.splitext(filename)[1].lower()]
+
+
+async def _extract_notes(data: bytes, doc_type: DocType) -> tuple[list[str], plan.Plan | None]:
+    """抽得出內容才能匯入或更新。PDF 做逐頁計畫(掃描與亂碼頁照常收);其他格式抽文字。"""
     try:
-        await asyncio.to_thread(extract_document, data, doc_type)
+        if doc_type == "pdf":
+            planned = await plan.plan_pages(data)
+            return _component_note(planned), planned
+        return (await asyncio.to_thread(extract_document, data, doc_type)).warnings, None
     except ExtractError as exc:
         raise ConflictError(exc.reason) from exc
-    return data
 
 
 def _duplicate_of(known: list[ExistingDoc], data: bytes) -> ExistingDoc | None:
@@ -146,10 +169,7 @@ async def _import_one(
         data = await asyncio.to_thread(info.path.read_bytes)
     except OSError as exc:
         raise ConflictError(f"無法讀取檔案:{exc.strerror or exc}") from exc
-    try:
-        extracted = await asyncio.to_thread(extract_document, data, info.doc_type)
-    except ExtractError as exc:
-        raise ConflictError(exc.reason) from exc
+    notes, planned = await _extract_notes(data, info.doc_type)
 
     duplicate = _duplicate_of(known, data)
     if duplicate is not None:
@@ -186,7 +206,11 @@ async def _import_one(
     item.files.append(ItemFile(role=role, size_bytes=copied.size, sha256=copied.sha256))
     db.add(item)
     try:
-        await db.commit()
+        async with store.pages_lock():
+            if planned is not None:
+                await db.flush()
+                await plan.apply_plan(db, item.id, copied.sha256, planned)
+            await db.commit()
     except BaseException:
         await db.rollback()
         await asyncio.to_thread(kb_files.undo, op_id)
@@ -200,7 +224,7 @@ async def _import_one(
         item_id=item.id,
         title=item.title,
         error=None,
-        warning=_warning(extracted, info.name, adjusted),
+        warning=_warning(notes, info.name, adjusted),
     )
 
 
@@ -237,48 +261,202 @@ async def import_documents(
     return results
 
 
-async def update_document(db: AsyncSession, item_id: int) -> Item:
-    """以來源目前的檔案覆寫知識庫內的原檔;抽取失敗或來源不在 → ConflictError,檔案與紀錄不變。"""
+@dataclass(frozen=True)
+class _Target:
+    """要更新的文件與它的來源、知識庫內的原檔。"""
+
+    item: Item
+    category_name: str
+    source: Path
+    stored: ItemFile
+    final: Path
+    doc_type: DocType
+
+
+async def _target(db: AsyncSession, item_id: int) -> _Target:
+    item = await db.get(Item, item_id, populate_existing=True)
+    if item is None or item.kind != "document" or not item.files:
+        raise NotFoundError("找不到這個項目")
+    if not item.source_dir or not item.source_prefix:
+        raise ConflictError("這個項目沒有來源紀錄,無法更新")
+    category = await db.get(Category, item.category_id)
+    if category is None:
+        raise NotFoundError("找不到這個項目的分類")
+    stored = item.files[0]
+    return _Target(
+        item,
+        category.name,
+        Path(item.source_dir) / item.source_prefix,
+        stored,
+        layout.item_file_path(category.name, item.title, stored.role),
+        doc_scan.SUPPORTED_EXTENSIONS[os.path.splitext(item.source_prefix)[1].lower()],
+    )
+
+
+async def _replace_file(
+    db: AsyncSession, target: _Target, data: bytes, write_pages: Callable[[str], Awaitable[None]] | None = None
+) -> Item:
+    """以來源目前的檔覆寫知識庫原檔並更新紀錄;`write_pages` 與它同一個交易。失敗 → 檔案與紀錄不變。"""
+    item, source, final = target.item, target.source, target.final
+    temp = layout.temp_path(final)
+    copied = await _stage_copy(source, temp, data)
+    recorded_at, recorded_source = await asyncio.to_thread(
+        doc_scan.recorded_at_of, source.parent, source, source.name
+    )
+
+    pairs = [(temp, final)]
+    if final.exists():
+        pairs.insert(0, (final, final.with_name(final.name + PKB_BAK_SUFFIX)))
+    op_id = uuid.uuid4().hex
+    await asyncio.to_thread(kb_files.apply_renames, op_id, pairs, [temp])
+
+    target.stored.size_bytes = copied.size
+    target.stored.sha256 = copied.sha256
+    item.recorded_at = recorded_at
+    item.recorded_at_source = recorded_source
+    item.source_changed = False
+    try:
+        if write_pages is not None:
+            await write_pages(copied.sha256)
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        await asyncio.to_thread(kb_files.undo, op_id)
+        raise
+    await asyncio.to_thread(kb_files.mark_committed, op_id)
+    await asyncio.to_thread(kb_files.finish, op_id)
+    await db.refresh(item)
+    return item
+
+
+# --- PDF 更新:使用者改過的頁依畫面配對到新檔(pdf-ocr D8) ---
+
+
+@dataclass(frozen=True)
+class _UserPage:
+    """使用者改過的一頁(修正過文字或手動轉過)。"""
+
+    pdf_page: int
+    text: str | None  # 修正的文字;沒修正過為 None
+    rotation: int | None  # 手動角度;沒轉過為 None
+
+
+async def _user_pages(db: AsyncSession, item_id: int) -> list[_UserPage]:
+    return [
+        _UserPage(
+            row.pdf_page,
+            (row.text or "") if row.edited else None,
+            row.rotation if row.rotation_manual else None,
+        )
+        for row in await store.pages(db, item_id)
+        if row.edited or row.rotation_manual
+    ]
+
+
+def _lost(modified: list[_UserPage], mapping: dict[int, int]) -> list[int]:
+    return [p.pdf_page for p in modified if p.text is not None and p.pdf_page not in mapping]
+
+
+async def _read_optional(path: Path) -> bytes:
+    try:
+        return await asyncio.to_thread(path.read_bytes)
+    except FileNotFoundError:
+        return b""
+
+
+async def _mapping(old: bytes, new: bytes, old_sha: str, new_sha: str) -> dict[int, int]:
+    return await relocate.page_mapping(old, new, (old_sha, new_sha))
+
+
+async def _write_pages(
+    db: AsyncSession,
+    item_id: int,
+    file_sha256: str,
+    planned: plan.Plan,
+    modified: list[_UserPage],
+    mapping: dict[int, int],
+) -> None:
+    await plan.apply_plan(db, item_id, file_sha256, planned)
+    for old in modified:
+        new_page = mapping.get(old.pdf_page)
+        row = None if new_page is None else await store.page(db, item_id, new_page)
+        if row is None:
+            continue
+        if old.rotation is not None:
+            row.rotation, row.rotation_manual = old.rotation, True
+        if old.text is not None:
+            row.text, row.edited, row.status = old.text, True, "done"
+    await store.refresh_hash(db, item_id)
+    await store.refresh_offset(db, item_id)
+
+
+async def preview_update(db: AsyncSession, item_id: int) -> list[int]:
+    """按更新之前就知道哪幾頁(舊 PDF 頁碼)的修正會失去。只讀不寫。"""
     async with kb_lock():
         item = await db.get(Item, item_id)
-        if item is None or item.kind != "document" or not item.files:
+        if item is None:
             raise NotFoundError("找不到這個項目")
-        if not item.source_dir or not item.source_prefix:
-            raise ConflictError("這個項目沒有來源紀錄,無法更新")
-        category = await db.get(Category, item.category_id)
-        if category is None:
-            raise NotFoundError("找不到這個項目的分類")
-        source = Path(item.source_dir) / item.source_prefix
-        data = await _read_source(source, item.source_prefix)
-
-        stored = item.files[0]
-        final = layout.item_file_path(category.name, item.title, stored.role)
-        temp = layout.temp_path(final)
-        copied = await _stage_copy(source, temp, data)
-        recorded_at, recorded_source = await asyncio.to_thread(
-            doc_scan.recorded_at_of, source.parent, source, source.name
-        )
-
-        pairs = [(temp, final)]
-        if final.exists():
-            pairs.insert(0, (final, final.with_name(final.name + PKB_BAK_SUFFIX)))
-        op_id = uuid.uuid4().hex
-        await asyncio.to_thread(kb_files.apply_renames, op_id, pairs, [temp])
-
-        stored.size_bytes = copied.size
-        stored.sha256 = copied.sha256
-        item.recorded_at = recorded_at
-        item.recorded_at_source = recorded_source
-        item.source_changed = False
-        try:
-            await db.commit()
-        except BaseException:
-            await db.rollback()
-            await asyncio.to_thread(kb_files.undo, op_id)
-            raise
-        await asyncio.to_thread(kb_files.mark_committed, op_id)
-        await asyncio.to_thread(kb_files.finish, op_id)
-        await db.refresh(item)
-        return item
+        if item.kind != "document" or item.doc_type != "pdf":
+            return []
+        target = await _target(db, item_id)
+        modified = await _user_pages(db, item_id)
+        if not any(p.text is not None for p in modified):
+            return []
+        old = await _read_optional(target.final)
+    data = await _read_source_bytes(target.source)
+    old_sha, new_sha = hashlib.sha256(old).hexdigest(), hashlib.sha256(data).hexdigest()
+    if old_sha == new_sha:
+        return []
+    return _lost(modified, await _mapping(old, data, old_sha, new_sha))
 
 
+async def _update_pdf(db: AsyncSession, item_id: int, confirmed: list[int]) -> Item:
+    for _attempt in range(MATCH_ATTEMPTS):
+        async with kb_lock():
+            target = await _target(db, item_id)
+            stored_sha = target.stored.sha256
+            modified = await _user_pages(db, item_id)
+            old = await _read_optional(target.final)
+        data = await _read_source_bytes(target.source)
+        _notes, planned = await _extract_notes(data, "pdf")
+        assert planned is not None
+        old_sha, new_sha = hashlib.sha256(old).hexdigest(), hashlib.sha256(data).hexdigest()
+        mapping: dict[int, int] | None = None
+        if modified and old_sha != new_sha:
+            mapping = await _mapping(old, data, old_sha, new_sha)  # 比對期間不持有任何鎖
+        async with kb_lock():
+            target = await _target(db, item_id)
+            if target.stored.sha256 != stored_sha:
+                raise ConflictError(REASON_CHANGED)
+            async with store.pages_lock():
+                current = await _user_pages(db, item_id)  # 比對期間新存的修正也會移動
+                unchanged = old_sha == new_sha and await store.document(db, item_id) is not None
+                if unchanged:
+                    return await _replace_file(db, target, data)
+                if current and mapping is None and old_sha != new_sha:
+                    continue  # 原本沒有修正、期間才出現:放開鎖回去比對
+                if mapping is None:  # 沒有修正,或只是替同一份內容建立頁資料
+                    mapping = {p.pdf_page: p.pdf_page for p in current}
+                if not set(_lost(current, mapping)) <= set(confirmed):
+                    raise ConflictError(REASON_LOST_PAGES)
+
+                async def write(file_sha256: str, pages: plan.Plan = planned,
+                                kept: list[_UserPage] = current, moved: dict[int, int] = mapping) -> None:
+                    await _write_pages(db, item_id, file_sha256, pages, kept, moved)
+
+                return await _replace_file(db, target, data, write)
+    raise ConflictError(REASON_CHANGED)
+
+
+async def update_document(db: AsyncSession, item_id: int, confirmed: list[int] | None = None) -> Item:
+    """以來源目前的檔案覆寫知識庫內的原檔;抽取失敗或來源不在 → ConflictError,檔案與紀錄不變。
+
+    `confirmed`:使用者看過「這幾頁的修正會清除」並確認的舊 PDF 頁碼;實際會失去的超出它就不更新。
+    """
+    async with kb_lock():
+        target = await _target(db, item_id)
+        if target.doc_type != "pdf":
+            data = await _read_source_bytes(target.source)
+            await _extract_notes(data, target.doc_type)
+            return await _replace_file(db, target, data)
+    return await _update_pdf(db, item_id, confirmed or [])

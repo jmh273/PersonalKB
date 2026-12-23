@@ -16,7 +16,7 @@ async function errorMessage(response: Response): Promise<string> {
   return `HTTP ${response.status}`
 }
 
-export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function call(path: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(API + path, {
     headers: { 'Content-Type': 'application/json' },
     ...init,
@@ -24,6 +24,16 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     throw new Error(await errorMessage(response))
   }
+  return response
+}
+
+// 只要成功與否、不讀回應本體(本體可能是空的)
+export async function send(path: string, init?: RequestInit): Promise<void> {
+  await call(path, init)
+}
+
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await call(path, init)
   if (response.status === 204) {
     return undefined as T
   }

@@ -10,6 +10,7 @@ import urllib.error
 import urllib.request
 import webbrowser
 from collections.abc import Callable, Sequence
+from typing import cast
 
 import uvicorn
 
@@ -345,6 +346,32 @@ def _check_pdf() -> str:
     return "PDF extraction ok"
 
 
+def _check_pdf_render() -> str:
+    """打包版少了 pdfium.dll 或 Pillow 的原生模組時紅在這裡(匯入寫在函式內,失敗才歸到這一步)。"""
+    import asyncio
+
+    from PIL import ImageFile
+
+    from app.services.documents import pdf_render
+    from app.services.documents.selftest_render import RENDER_CHECK_PDF
+
+    page = asyncio.run(pdf_render.render_page(RENDER_CHECK_PDF, 1, pdf_render.VIEW_DPI))
+    # 編成 JPEG 再解回來:打包版的 Pillow JPEG 編碼與解碼外掛都要走到
+    parser = ImageFile.Parser()
+    parser.feed(pdf_render.encode_jpeg(page))
+    picture = parser.close()
+    # 144 x 144 pt 在 130 DPI;黑色正方形在左上,其他三個象限是白的
+    if picture.size != (260, 260):
+        raise AssertionError(f"unexpected size {picture.size}")
+    gray = picture.convert("L")
+    for point, black in (((65, 65), True), ((195, 65), False), ((65, 195), False), ((195, 195), False)):
+        # 灰階圖的像素是整數;套件的型別是多種模式的聯集。JPEG 有少量失真,留餘裕
+        level = cast(int, gray.getpixel(point))
+        if (level > 40) if black else (level < 215):
+            raise AssertionError(f"pixel {point} has gray level {level}")
+    return "PDF render ok"
+
+
 def _check_docx() -> str:
     import io
 
@@ -370,7 +397,7 @@ def self_test() -> int:
     """打包版自測:在建好的執行檔上跑,抓「原始碼模式與單元測試看不見」的原生庫缺陷。
 
     ① numpy float16 向量存取來回 ② Windows DPAPI 加解密來回 ③ Gemini SDK 可載入
-    ④ 內建中文 PDF 抽字(pdfminer,需要 CMap 資料檔) ⑤ python-docx 寫入再讀回(證明 lxml 與範本 default.docx 在凍結後都在)。
+    ④ 內建中文 PDF 抽字(pdfminer,需要 CMap 資料檔)、無字型的自製 PDF 算繪一頁、比對像素(pdfium 與 Pillow 的原生庫) ⑤ python-docx 寫入再讀回(證明 lxml 與範本 default.docx 在凍結後都在)。
     不需要網路、不碰資料庫與知識庫。全過印 `self-test ok`、退出 0;任一失敗印原因、退出 1。
     """
     steps = (
@@ -378,6 +405,7 @@ def self_test() -> int:
         ("DPAPI", _check_dpapi),
         ("google-genai", _check_sdk),
         ("PDF", _check_pdf),
+        ("PDF render", _check_pdf_render),
         ("docx", _check_docx),
     )
     for name, step in steps:
@@ -396,7 +424,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 為每個「靜態分析看不見的相依」(字串 import、原生庫、執行期才決定的模組名)再加一個類似的
     # 自測旗標,在建好的執行檔上跑 —— 原始碼模式與單元測試永遠看不見那一類缺陷。
     parser.add_argument("--health-check", action="store_true")
-    # 打包版自測旗標(numpy、DPAPI、Gemini SDK、PDF 抽字、docx;design D16、D13):app.spec 要求「加了有原生庫的套件時加一個」。
+    # 打包版自測旗標(numpy、DPAPI、Gemini SDK、PDF 抽字與算繪、docx;design D16、D13):app.spec 要求「加了有原生庫的套件時加一個」。
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
 

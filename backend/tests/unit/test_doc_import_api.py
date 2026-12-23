@@ -1,17 +1,23 @@
 """文件匯入 API(design D3、D6、D10):走 HTTP、真實 SQLite、知識庫位置在 tmp_path。"""
 
+import asyncio
 import os
+import socket
+from collections.abc import AsyncIterator
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 from httpx import AsyncClient, Response
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import async_session_factory
-from app.models import ItemFile
-from app.services.documents import doc_names
+from app.models import DocPage, Item, ItemFile, PdfDocument
+from app.services.documents import doc_names, pdf_render
 from app.services.documents.extract_text import extract_text
+from app.services.documents.recognition import plan, relocate, store, worker
+from tests.fakes.fake_ocr import FakeOcr, page_spec
 from tests.unit.doc_helpers import (
     ITEMS,
     LONG_TEXT,
@@ -31,6 +37,8 @@ from tests.unit.pdf_fixture import (
     blank_pdf,
     cjk_identity_pages_pdf,
 )
+from tests.unit.recognition_helpers import document, rows
+from tests.unit.scan_fixture import TextPage, build_pdf
 from tests.unit.vt_fixture import import_prefix, make_group, new_category
 
 
@@ -40,8 +48,15 @@ async def _fresh(clean_db: None) -> None:
     return None
 
 
-NO_TEXT = "這份 PDF 沒有文字(可能是掃描檔),目前不支援"
-GARBLED = "這份 PDF 抽出的文字無法辨識(可能是字型編碼問題),目前不支援"
+@pytest.fixture(autouse=True)
+async def fake(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[FakeOcr]:
+    """元件狀態固定,不看這台機器裝了什麼。"""
+    relocate.reset()
+    yield FakeOcr(monkeypatch)
+    await worker.stop()
+
+
+NO_TEXT = "這份文件沒有文字"
 GOOD = "預算審查會議紀錄在週三舉行"
 DEVANAGARI = "कखगघङचछजझञटठडढण"  # ToUnicode 對到天城文 = 抽出來就是亂碼
 
@@ -143,7 +158,7 @@ async def test_pdf_with_some_empty_pages_imports_with_a_warning_naming_them(
     write_doc(tmp_path / "src", "p.pdf", ascii_pdf([LONG_TEXT, LONG_TEXT, "", LONG_TEXT, ""]))
     result = (await import_docs(client, tmp_path / "src", ["p.pdf"], category))[0]
     assert result["error"] is None
-    assert "第 3、5 頁" in str(result["warning"])
+    assert result["warning"] is None  # 完全空白的頁不用辨識,沒有話要說
 
 
 async def test_cleaned_title_adds_a_warning_with_the_original_name(
@@ -342,41 +357,39 @@ async def test_pdf_with_a_garbled_page_imports_with_a_warning_and_the_view_drops
     write_doc(tmp_path / "src", "g.pdf", cjk_identity_pages_pdf([GOOD, DEVANAGARI, GOOD]))
     result = (await import_docs(client, tmp_path / "src", ["g.pdf"], category))[0]
     assert result["error"] is None, result
-    assert "第 2 頁" in str(result["warning"]) and "無法辨識" in str(result["warning"])
+    assert result["warning"] is None  # 元件可用:直接辨識,不附註
+    await worker.stop()
     body = (await client.get(f"{ITEMS}{result['item_id']}/document")).json()
     assert {row["page"] for row in body["lines"]} == {1, 3}
 
 
-async def test_pdf_with_every_page_garbled_is_refused_and_leaves_nothing(
-    client: AsyncClient, kb_dir: Path, tmp_path: Path
+async def test_pdf_with_every_page_garbled_imports_and_waits_for_recognition(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr
 ) -> None:
     category = await new_category(client, "doc-全亂碼")
-    data = cjk_identity_pages_pdf([DEVANAGARI] * 2)
-    write_doc(tmp_path / "src", "g.pdf", data)
+    fake.uninstall()
+    write_doc(tmp_path / "src", "g.pdf", cjk_identity_pages_pdf([DEVANAGARI] * 2))
     result = (await import_docs(client, tmp_path / "src", ["g.pdf"], category))[0]
-    assert result["error"] == GARBLED
-    assert result["item_id"] is None
-    folder = kb_dir / "doc-全亂碼"
-    assert not folder.exists() or list(folder.iterdir()) == []  # 沒有任何同名檔(含 .pkb-tmp)
-    assert await _file_count_with_sha(sha(data)) == 0
+    assert (result["error"], result["warning"]) == (None, "需要辨識元件")
+    item_id = int(str(result["item_id"]))
+    assert [(r.source, r.status) for r in await rows(item_id)] == [("ocr", "pending")] * 2
 
 
-async def test_update_refuses_a_source_that_became_all_garbled_and_keeps_everything(
-    client: AsyncClient, kb_dir: Path, tmp_path: Path
+async def test_update_accepts_a_source_that_became_all_garbled(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr
 ) -> None:
     category = await new_category(client, "doc-變亂碼")
     src = tmp_path / "src"
-    original = ascii_pdf([LONG_TEXT])
-    pdf = write_doc(src, "a.pdf", original)
+    pdf = write_doc(src, "a.pdf", ascii_pdf([LONG_TEXT]))
     item_id = await import_doc(client, src, "a.pdf", category)
-    pdf.write_bytes(cjk_identity_pages_pdf([DEVANAGARI] * 2))
+    fake.uninstall()
+    changed = cjk_identity_pages_pdf([DEVANAGARI] * 2)
+    pdf.write_bytes(changed)
     os.utime(pdf, ns=(STAMP_NS + 1_000_000_000, STAMP_NS + 1_000_000_000))
-    assert (await scan_docs(client, src))["a.pdf"]["status"] == "source_updated"
-    response = await _update(client, item_id)
-    assert response.status_code == 409
-    assert response.json()["detail"] == GARBLED
-    assert sha((kb_dir / "doc-變亂碼" / "a.pdf").read_bytes()) == sha(original)
-    assert leftovers(kb_dir / "doc-變亂碼") == []
+    assert (await _update(client, item_id)).status_code == 200
+    assert sha((kb_dir / "doc-變亂碼" / "a.pdf").read_bytes()) == sha(changed)
+    assert [(r.source, r.status) for r in await rows(item_id)] == [("ocr", "pending")] * 2
+    assert (await document(item_id)).file_sha256 == sha(changed)
 
 
 async def test_pdf_encrypted_with_an_empty_user_password_imports(
@@ -387,3 +400,275 @@ async def test_pdf_encrypted_with_an_empty_user_password_imports(
     item_id = await import_doc(client, tmp_path / "src", "e.pdf", category)
     body = (await client.get(f"{ITEMS}{item_id}/document")).json()
     assert [row["text"].strip() for row in body["lines"]] == ["Budget review on Wednesday"]
+
+
+# --- 掃描頁匯入與 PDF 更新(pdf-ocr D2、D8) ---
+
+
+@pytest.mark.parametrize(
+    ("code", "noted"), [("not_installed", True), ("unsupported", True), ("maintenance", False), (None, False)]
+)
+async def test_import_notes_the_pages_that_need_a_component(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr, code: str | None, noted: bool
+) -> None:
+    category = await new_category(client, f"doc-混合-{code}")
+    if code is not None:
+        fake.uninstall(code)
+    data = build_pdf([TextPage((GOOD,)), page_spec(2), TextPage((GOOD,)), page_spec(4)])
+    write_doc(tmp_path / "src", "m.pdf", data)
+    result = (await import_docs(client, tmp_path / "src", ["m.pdf"], category))[0]
+    assert result["error"] is None
+    assert result["warning"] == ("第 2、4 頁需要辨識元件" if noted else None)
+    assert worker.current_item() is None or code is None
+
+
+async def test_a_scanned_pdf_is_recognised_right_after_import(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr
+) -> None:
+    category = await new_category(client, "doc-掃描")
+    write_doc(tmp_path / "src", "s.pdf", build_pdf([page_spec(1), page_spec(2)]))
+    item_id = await import_doc(client, tmp_path / "src", "s.pdf", category)
+    await asyncio.wait_for(worker.wait_idle(), 30)
+    assert [r.status for r in await rows(item_id)] == ["done", "done"]
+    assert fake.pages() == [1, 2]
+
+
+async def test_importing_needs_no_network(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    category = await new_category(client, "doc-離線")
+    fake.uninstall()
+    write_doc(tmp_path / "src", "s.pdf", build_pdf([page_spec(1)]))
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("匯入不可連線")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    assert (await import_docs(client, tmp_path / "src", ["s.pdf"], category))[0]["error"] is None
+
+
+def _pdf(*labels: str) -> bytes:
+    """掃描頁:頁面寬度依字首的數字(假 OCR 認頁用),其餘字元讓畫面不同。"""
+    return build_pdf([page_spec(int(label[0]), label) for label in labels])
+
+
+class Updating:
+    def __init__(self, client: AsyncClient, pdf: Path, item_id: int) -> None:
+        self.client, self.pdf, self.item_id = client, pdf, item_id
+        self.url = f"{ITEMS}{item_id}"
+
+    def change(self, data: bytes) -> None:
+        self.pdf.write_bytes(data)
+        os.utime(self.pdf, ns=(STAMP_NS + 1_000_000_000, STAMP_NS + 1_000_000_000))
+
+    async def edit(self, pdf_page: int, text: str) -> None:
+        assert (await self.client.put(f"/api/v1/items/{self.item_id}/pages/{pdf_page}", json={"text": text})).status_code == 204
+
+    async def preview(self) -> list[int]:
+        response = await self.client.post(f"{self.url}/update-preview")
+        assert response.status_code == 200, response.text
+        return list(response.json()["lost_edited_pages"])
+
+    async def update(self, confirmed: list[int] | None = None) -> Response:
+        body = None if confirmed is None else {"lost_edited_pages": confirmed}
+        return await self.client.post(f"{self.url}/update-from-source", json=body)
+
+    async def edits(self) -> dict[int, str]:
+        return {r.pdf_page: str(r.text) for r in await rows(self.item_id) if r.edited}
+
+
+async def _imported(client: AsyncClient, tmp_path: Path, name: str, data: bytes) -> Updating:
+    category = await new_category(client, f"doc-{name}")
+    pdf = write_doc(tmp_path / "src", f"{name}.pdf", data)
+    item_id = await import_doc(client, tmp_path / "src", f"{name}.pdf", category)
+    await asyncio.wait_for(worker.wait_idle(), 30)
+    return Updating(client, pdf, item_id)
+
+
+async def test_edits_follow_their_page_when_one_is_inserted_in_front(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr
+) -> None:
+    case = await _imported(client, tmp_path, "插頁", _pdf("1a", "2b", "3c"))
+    await case.edit(2, "第二頁的修正")
+    case.change(_pdf("4new", "1a", "2b", "3c"))
+    assert await case.preview() == []
+    response = await case.update()
+    assert response.status_code == 200 and response.json()["edited_pages"] == 1
+    assert await case.edits() == {3: "第二頁的修正"}
+
+
+async def test_a_lost_edit_must_be_confirmed_and_the_rest_move(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr
+) -> None:
+    original = _pdf("1a", "2b", "3c")
+    case = await _imported(client, tmp_path, "刪頁", original)
+    await case.edit(2, "會失去")
+    await case.edit(3, "會留下")
+    case.change(_pdf("1a", "3c"))
+    assert await case.preview() == [2]
+    for confirmed in (None, [], [3]):
+        refused = await case.update(confirmed)
+        assert (refused.status_code, refused.json()["detail"]) == (409, "會清除的頁和剛才確認的不同,請重新確認")
+    assert sha((kb_dir / "doc-刪頁" / "刪頁.pdf").read_bytes()) == sha(original)
+    assert await case.edits() == {2: "會失去", 3: "會留下"}
+    assert (await case.update([2])).status_code == 200
+    assert await case.edits() == {2: "會留下"}
+
+
+async def test_a_page_that_differs_by_one_character_loses_its_edit(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr
+) -> None:
+    case = await _imported(client, tmp_path, "一字", _pdf("1a", "2b"))
+    await case.edit(2, "舊的修正")
+    case.change(_pdf("1a", "2c"))
+    assert await case.preview() == [2]
+
+
+async def test_manual_rotation_and_manual_offset_survive_the_move(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr
+) -> None:
+    case = await _imported(client, tmp_path, "轉向", _pdf("1a", "2b"))
+    url = f"/api/v1/items/{case.item_id}/pages/2/rotation"
+    assert (await client.put(url, json={"rotation": 90})).status_code == 204
+    await asyncio.wait_for(worker.wait_idle(), 30)
+    async with async_session_factory() as db:
+        found = await db.get(PdfDocument, case.item_id)
+        assert found is not None
+        found.page_offset, found.page_offset_manual = 7, True
+        await db.commit()
+    case.change(_pdf("3new", "1a", "2b"))
+    assert (await case.update()).status_code == 200
+    await asyncio.wait_for(worker.wait_idle(), 30)
+    moved = {r.pdf_page: (r.rotation, r.rotation_manual) for r in await rows(case.item_id)}
+    assert moved[3] == (90, True) and moved[2][1] is False
+    assert (await document(case.item_id)).page_offset == 7
+
+
+async def test_no_user_changes_means_no_page_is_compared(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = await _imported(client, tmp_path, "沒改", _pdf("1a"))
+    compared: list[int] = []
+
+    async def identity(data: bytes, pdf_page: int) -> str:
+        compared.append(pdf_page)
+        return str(pdf_page)
+
+    monkeypatch.setattr(pdf_render, "page_identity", identity)
+    case.change(_pdf("1b"))
+    assert await case.preview() == []
+    assert (await case.update()).status_code == 200
+    assert compared == []
+
+
+async def test_the_source_changing_after_the_preview_stops_the_update(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr
+) -> None:
+    case = await _imported(client, tmp_path, "又變", _pdf("1a", "2b"))
+    await case.edit(2, "修正")
+    case.change(_pdf("3new", "1a", "2b"))
+    assert await case.preview() == []
+    case.change(_pdf("1a"))
+    assert (await case.update([])).status_code == 409
+    assert await case.edits() == {2: "修正"}
+
+
+async def test_comparing_holds_no_lock_and_edits_saved_meanwhile_move_too(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = await _imported(client, tmp_path, "比對中", _pdf("1a", "2b"))
+    await case.edit(2, "原有的修正")
+    other = await _imported(client, tmp_path, "別的", _pdf("5x"))
+    target = await new_category(client, "doc-搬去這裡")
+    case.change(_pdf("3new", "1a", "2b"))
+    real, started, release = pdf_render.page_identity, asyncio.Event(), asyncio.Event()
+
+    async def identity(data: bytes, pdf_page: int) -> str | None:
+        started.set()
+        await release.wait()
+        return await real(data, pdf_page)
+
+    monkeypatch.setattr(pdf_render, "page_identity", identity)
+    updating = asyncio.create_task(case.update())
+    await asyncio.wait_for(started.wait(), 30)
+    moved = await asyncio.wait_for(client.patch(other.url, json={"category_id": target}), 5)
+    assert moved.status_code == 200
+    assert (await asyncio.wait_for(client.get("/api/v1/version"), 1)).status_code == 200
+    await asyncio.wait_for(case.edit(1, "比對期間存的"), 5)
+    release.set()
+    assert (await asyncio.wait_for(updating, 30)).status_code == 200
+    assert await case.edits() == {2: "比對期間存的", 3: "原有的修正"}
+
+
+async def test_updating_a_pdf_without_page_data_creates_it(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr
+) -> None:
+    case = await _imported(client, tmp_path, "舊資料", ascii_pdf([LONG_TEXT]))
+    async with async_session_factory() as db:
+        await db.execute(delete(DocPage).where(DocPage.item_id == case.item_id))
+        await db.execute(delete(PdfDocument).where(PdfDocument.item_id == case.item_id))
+        await db.commit()
+    assert await case.preview() == []
+    assert (await case.update()).status_code == 200
+    assert [r.source for r in await rows(case.item_id)] == ["text"]
+
+
+async def test_preview_of_something_that_is_not_a_pdf_is_empty(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path
+) -> None:
+    category = await new_category(client, "doc-非PDF")
+    write_doc(tmp_path / "src", "n.md", "甲乙丙".encode())
+    item_id = await import_doc(client, tmp_path / "src", "n.md", category)
+    response = await client.post(f"{ITEMS}{item_id}/update-preview")
+    assert (response.status_code, response.json()) == (200, {"lost_edited_pages": []})
+
+
+async def test_a_failing_commit_leaves_no_file_and_no_page_data(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    category = await new_category(client, "doc-提交失敗")
+    write_doc(tmp_path / "src", "s.pdf", build_pdf([page_spec(1)]))
+    real = plan.apply_plan
+
+    async def apply_then_break(db: AsyncSession, item_id: int, sha256: str, planned: plan.Plan) -> None:
+        await real(db, item_id, sha256, planned)
+
+        async def fail() -> None:
+            raise RuntimeError("commit failed")
+
+        monkeypatch.setattr(db, "commit", fail)
+
+    monkeypatch.setattr(plan, "apply_plan", apply_then_break)
+    result = (await import_docs(client, tmp_path / "src", ["s.pdf"], category))[0]
+    assert result["error"] is not None and result["item_id"] is None
+    async with async_session_factory() as db:
+        for model in (Item, DocPage, PdfDocument):
+            assert (await db.execute(select(model))).scalars().all() == [], model.__name__
+    assert not (kb_dir / "doc-提交失敗" / "s.pdf").exists()
+
+
+async def test_a_failed_update_transaction_restores_the_file_and_the_pages(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = _pdf("1a", "2b")
+    case = await _imported(client, tmp_path, "交易", original)
+    await case.edit(2, "原有的修正")
+
+    async def snapshot() -> list[tuple[object, ...]]:
+        found = await rows(case.item_id)
+        return [(r.pdf_page, r.status, r.text, r.edited, r.revision) for r in found]
+
+    before = await snapshot()
+    sha_before = (await document(case.item_id)).file_sha256
+    case.change(_pdf("3new", "1a", "2b"))
+
+    async def broken(db: object, item_id: int) -> None:
+        raise OSError("寫到一半失敗")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "refresh_hash", broken)  # 頁資料已換掉、修正已搬,提交之前失敗
+        with pytest.raises(OSError, match="寫到一半失敗"):
+            await case.update()
+    assert sha((kb_dir / "doc-交易" / "交易.pdf").read_bytes()) == sha(original)
+    assert await snapshot() == before
+    assert (await document(case.item_id)).file_sha256 == sha_before

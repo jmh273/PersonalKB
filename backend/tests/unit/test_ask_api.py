@@ -4,6 +4,7 @@
 「預算審查在週五」)、閒聊(會議,沒有時間對應,「天氣很好」)各一段 → 依據帳最多 3 段。
 """
 
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -16,8 +17,13 @@ from sqlalchemy import select
 
 from app.database import async_session_factory
 from app.models import LlmUsage
+from app.services.documents.recognition import worker
 from app.services.index import jobs
+from app.services.index import segments as segments_service
+from tests.fakes.fake_ocr import FakeOcr, page_spec
 from tests.fakes.fake_transport import FakeApiError, FakeTransport, keyword_vector
+from tests.unit.recognition_helpers import TEXT_1, TEXT_2, TEXT_4, add_pdf, scanned_pdf
+from tests.unit.scan_fixture import build_pdf
 from tests.unit.vt_fixture import import_prefix, make_group, new_category
 
 pytestmark = pytest.mark.usefixtures("real_index_jobs")
@@ -742,3 +748,54 @@ async def test_sources_survive_an_index_rebuild_unchanged(world: World) -> None:
     assert after == before
     meeting = next(s for s in after if s["title"] == "週會")
     assert (meeting["start_ms"], meeting["end_ms"], meeting["timed"]) == (75500, 80000, True)
+
+
+# --- 等待辨識的 PDF(pdf-ocr D5) ---
+
+
+async def test_only_pdfs_without_text_says_recognition_is_needed(
+    client: AsyncClient, kb_dir: Path, fake_transport: FakeTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await client.put("/api/v1/settings/key", json={"key": KEY})
+    await add_pdf(kb_dir, scanned_pdf(1), "掃描")
+    response = await client.post("/api/v1/ask/", json={"question": "預算審查何時舉行"})
+    assert response.status_code == 409
+    assert response.json()["detail"] == "這些文件還沒有辨識出文字,請先完成 PDF 文字辨識。"
+    assert fake_transport.total_calls == 0
+
+
+async def test_a_pdf_waiting_for_text_is_counted_as_left_out(world: World, kb_dir: Path) -> None:
+    before = (await world.ask()).json()["excluded_items"]
+    scanned = await add_pdf(kb_dir, scanned_pdf(1), "掃描")
+    async with async_session_factory() as db:
+        await segments_service.ensure_segments(db, scanned.item_id)
+    response = await world.ask()
+    assert response.status_code == 200
+    assert response.json()["excluded_items"] == before + 1
+
+
+async def test_a_mixed_pdf_still_being_recognised_stays_out_of_answers_and_is_counted(
+    world: World, kb_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeOcr(monkeypatch)
+    before = (await world.ask()).json()["excluded_items"]
+    # 掃描頁用假 OCR 認得出頁碼的那一種
+    data = build_pdf([TEXT_1, TEXT_2, page_spec(3), TEXT_4])
+    mixed = await add_pdf(kb_dir, data, "混合")
+    async with async_session_factory() as db:
+        await segments_service.ensure_segments(db, mixed.item_id)  # 文字層的頁先索引過
+    jobs.kick([mixed.item_id])
+    await asyncio.wait_for(jobs.wait_idle(), 30)
+    gate = fake.stall(3)
+    worker.enqueue(mixed.item_id)
+    try:
+        await asyncio.wait_for(fake.started[3].wait(), 30)
+        world.transport.text = answer_with("[S1]")
+        response = await world.ask()
+        assert response.status_code == 200
+        assert response.json()["excluded_items"] == before + 1
+        assert "混合" not in [s["title"] for s in response.json()["sources"]]
+        assert "第一頁第一行預算審查會議紀錄" not in world.transport.generate_calls[-1]["prompt"]
+    finally:
+        gate.set()
+        await worker.stop()

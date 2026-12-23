@@ -5,6 +5,7 @@
 """
 
 import asyncio
+import os
 import sys
 import threading
 from collections.abc import AsyncIterator
@@ -24,9 +25,11 @@ __all__ = [
     "availability",
     "maintenance",
     "recognize",
+    "shutdown",
 ]
 
 IDLE_SECONDS = 60.0
+MAX_THREADS = 4  # 一個子行程的推論執行緒上限
 REASON_MAINTENANCE = "元件暫時不可用"
 
 
@@ -50,10 +53,13 @@ _lock = threading.Lock()  # 持有者才能碰 _worker
 _worker: Worker | None = None
 _idle_timer: threading.Timer | None = None
 _maintenance = 0
+_starting: Worker | None = None
+_closed = False  # shutdown 之後不再起子行程
 
 
 def command_for(folder: Path) -> list[str]:
-    return [str(folder / status.EXECUTABLE), "--serve"]
+    threads = min(MAX_THREADS, os.cpu_count() or 1)
+    return [str(folder / status.EXECUTABLE), "--serve", "--threads", str(threads)]
 
 
 def availability() -> Availability:
@@ -77,6 +83,8 @@ def _recognize(image: bytes) -> OcrPage:
     if _maintenance:  # 進鎖之前就拒絕:維護期間不讓呼叫端排隊等
         raise OcrUnavailableError("maintenance", REASON_MAINTENANCE)
     with _lock:
+        if _closed:
+            raise OcrFailedError("crashed", "the application is shutting down")
         found = availability()  # 排隊期間進了維護也在這裡擋下:不搶在移除或更新之前
         if not found.available:
             assert found.code is not None
@@ -93,17 +101,23 @@ def _recognize(image: bytes) -> OcrPage:
 
 
 def _running_worker() -> Worker:
-    global _worker
+    global _worker, _starting
     if _worker is not None and _worker.alive:
         return _worker
     _close_worker()
     folder = component_files.install_dir()
     fresh = Worker(command_for(folder), cwd=folder)
+    _starting = fresh
     try:
         fresh.start()
     except OcrFailedError:
         _log_stderr(fresh)
         raise
+    finally:
+        _starting = None
+    if _closed:
+        fresh.kill()
+        raise OcrFailedError("crashed", "the application is shutting down")
     _worker = fresh
     return fresh
 
@@ -161,9 +175,23 @@ async def maintenance() -> AsyncIterator[None]:
         _maintenance -= 1
 
 
+def shutdown() -> None:
+    """程式結束時用:立即結束子行程,讓等待中的呼叫以 `crashed` 返回;之後不再起新的。
+
+    否則 `asyncio.to_thread` 的預設執行緒池會等當下那一頁做完,程式才結束。
+    """
+    global _closed
+    _closed = True
+    _cancel_idle_timer()
+    for worker in (_starting, _worker):
+        if worker is not None:
+            worker.kill()
+
+
 def reset() -> None:
     """測試用:結束子行程、清掉行程內狀態。"""
-    global _lock, _worker, _maintenance
+    global _lock, _worker, _maintenance, _closed
+    _closed = False
     _cancel_idle_timer()
     if _worker is not None:
         _worker.kill()

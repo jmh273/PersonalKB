@@ -7,10 +7,11 @@ import re
 import pytest
 from pypdf import PdfReader
 
-from app.services.documents.extract_pdf import MIN_PAGE_CHARS, extract_pdf
+from app.services.documents.extract_pdf import MIN_PAGE_CHARS, extract_pdf, read_pdf_pages
 from app.services.documents.model import ExtractError
 from app.services.documents.pdf_text import classify_page
 from tests.unit.pdf_fixture import (
+    _build,
     aes_encrypted_pdf,
     ascii_pdf,
     blank_pdf,
@@ -22,6 +23,7 @@ from tests.unit.pdf_fixture import (
     form_xobject_pdf,
     identity_no_tounicode_pdf,
 )
+from tests.unit.scan_fixture import ImagePage, TextPage, blank_image, build_pdf
 
 NO_TEXT = "這份 PDF 沒有文字(可能是掃描檔),目前不支援"
 GARBLED = "這份 PDF 抽出的文字無法辨識(可能是字型編碼問題),目前不支援"
@@ -227,3 +229,41 @@ def test_fullwidth_chars_ideographic_space_and_ligature_survive_and_only_compat_
     assert "\ufb01" in text  # 連字 ﬁ 不拆成 fi
     assert "金" in text and "\uf90a" not in text  # 只有相容表意字還原
     assert "ABC123" not in text and "fi" not in text
+
+
+# --- read_pdf_pages(pdf-ocr D2、D11):逐頁的分類、有沒有圖片、頁尾的印刷頁碼 ---
+
+
+def _footer_page(number: str, y: int) -> bytes:
+    return (
+        f"BT /F1 12 Tf 72 700 Td (Budget review on Wednesday) Tj ET "
+        f"BT /F1 12 Tf 300 {y} Td ({number}) Tj ET"
+    ).encode("ascii")
+
+
+def _helvetica_pdf(*contents: bytes) -> bytes:
+    font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+    return _build(list(contents), [font], font_ref=3)
+
+
+def test_text_layer_footer_number_is_recorded_and_stays_in_the_body() -> None:
+    pages = read_pdf_pages(_helvetica_pdf(_footer_page("7", 20), _footer_page("8", 400)))
+    assert [(p.kind, p.has_image, p.printed_page) for p in pages] == [("ok", False, 7), ("ok", False, None)]
+    assert [line.strip() for line in pages[0].lines] == ["Budget review on Wednesday", "7"]
+
+
+def test_every_page_is_returned_with_its_kind_and_whether_it_has_an_image() -> None:
+    data = build_pdf([TextPage(("預算審查會議紀錄在週三舉行",)), ImagePage(blank_image()), None])
+    pages = read_pdf_pages(data)
+    assert [(p.kind, p.has_image) for p in pages] == [("ok", False), ("empty", True), ("empty", False)]
+    assert pages[1].lines == []
+
+
+def test_garbled_pages_keep_their_kind() -> None:
+    assert [p.kind for p in read_pdf_pages(cjk_identity_pages_pdf([GOOD, DEVANAGARI]))] == ["ok", "garbled"]
+
+
+def test_read_pdf_pages_rejects_a_password_protected_file() -> None:
+    with pytest.raises(ExtractError) as info:
+        read_pdf_pages(encrypted_pdf())
+    assert info.value.reason == "這份 PDF 有密碼保護,目前不支援"

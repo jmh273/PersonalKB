@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.llm.pricing import EMBEDDING_DIMS
 from app.models import Category, Item, ItemIndex, Segment
 from app.services import settings as settings_service
+from app.services.documents.recognition import store
 from app.services.index import vector_store
 from app.services.index.embed_text import document_text, text_sha256
 from app.services.index.segments import (
@@ -58,6 +59,8 @@ class ItemInfo:
     # 上一次補算因金鑰、額度、網路失敗的項目仍然 usable:它的段落沒變,重試就會補上。
     usable: bool
     segments: list[SegmentInfo] = field(default_factory=list)
+    # PDF 還沒有任何段落、而且有頁在等辨識(或辨識失敗):問答計入未納入。
+    awaiting_text: bool = False
 
 
 @dataclass
@@ -174,6 +177,7 @@ async def analyze(
     for seg in (await db.execute(select(Segment).order_by(Segment.item_id, Segment.seq))).scalars():
         by_item[seg.item_id].append(seg)
 
+    unfinished = await store.unfinished_item_ids(db)
     infos: dict[int, ItemInfo] = {}
     for item in items:
         category_name = categories.get(item.category_id, "")
@@ -186,7 +190,8 @@ async def analyze(
             item, index_rows.get(item.id), segments, queued, running, global_state
         )
         infos[item.id] = ItemInfo(
-            item.id, item.title, item.category_id, category_name, state, reason, usable, segments
+            item.id, item.title, item.category_id, category_name, state, reason, usable, segments,
+            awaiting_text=item.doc_type == "pdf" and not segments and item.id in unfinished,
         )
 
     if global_state == "missing" and not items:

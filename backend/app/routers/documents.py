@@ -15,6 +15,7 @@ from app.schemas.documents import (
 )
 from app.services.documents import doc_imports as service
 from app.services.documents import doc_view
+from app.services.documents.recognition import service as recognition
 from app.services.index import jobs
 from app.services.library.errors import LibraryError
 from app.services.library.kb_files import KbFileError
@@ -42,7 +43,9 @@ async def import_documents(
     except _HANDLED as exc:
         raise to_http(exc) from exc
     # 資料庫提交之後、只有成功的項目:背景切段並補算向量(不等待)。
-    jobs.kick([r.item_id for r in results if r.error is None and r.item_id is not None])
+    imported = [r.item_id for r in results if r.error is None and r.item_id is not None]
+    await recognition.start_pending(db, imported)  # 有掃描頁的排進辨識
+    jobs.kick(imported)
     return results
 
 
