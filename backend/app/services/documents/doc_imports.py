@@ -31,6 +31,7 @@ from app.services.library.names import name_key
 from app.services.library.roles import PKB_BAK_SUFFIX, doc_role_of
 from app.services.library.source_scan import SourceError
 from app.services.ocr import service as ocr
+from app.services.page_links import store as page_links
 
 REASON_VANISHED = "讀取時來源檔正在變動,請再試一次"
 REASON_PATH_TOO_LONG = "知識庫內的路徑會超過 Windows 260 字元上限,請把檔名改短後再匯入"
@@ -390,6 +391,36 @@ async def _write_pages(
     await store.refresh_offset(db, item_id)
 
 
+async def _needs_matching(db: AsyncSession, item_id: int, modified: list[_UserPage]) -> bool:
+    """更新時要不要比對頁面:有改過的頁、有錄音連到它、或有手動位移(page-links D7)。條件只在這裡。"""
+    if modified or await page_links.linked_recordings(db, item_id):
+        return True
+    found = await store.document(db, item_id)
+    return found is not None and found.page_offset_manual
+
+
+async def _write_update(
+    db: AsyncSession,
+    item_id: int,
+    file_sha256: str,
+    planned: plan.Plan,
+    modified: list[_UserPage],
+    mapping: dict[int, int],
+    *,
+    replaced: bool,
+) -> None:
+    """換掉頁資料;內容真的換過時,頁次連結與手動位移在同一個交易跟著走。"""
+    found = await store.document(db, item_id)
+    before = (
+        None
+        if found is None or not replaced
+        else page_links.OldPdf(found.page_offset, found.page_offset_manual, found.page_count)
+    )
+    await _write_pages(db, item_id, file_sha256, planned, modified, mapping)
+    if before is not None:
+        await page_links.apply_page_map(db, item_id, mapping, before)
+
+
 async def preview_update(db: AsyncSession, item_id: int) -> list[int]:
     """按更新之前就知道哪幾頁(舊 PDF 頁碼)的修正會失去。只讀不寫。"""
     async with kb_lock():
@@ -416,33 +447,35 @@ async def _update_pdf(db: AsyncSession, item_id: int, confirmed: list[int]) -> I
             target = await _target(db, item_id)
             stored_sha = target.stored.sha256
             modified = await _user_pages(db, item_id)
+            needed = await _needs_matching(db, item_id, modified)
             old = await _read_optional(target.final)
         data = await _read_source_bytes(target.source)
         _notes, planned = await _extract_notes(data, "pdf")
         assert planned is not None
         old_sha, new_sha = hashlib.sha256(old).hexdigest(), hashlib.sha256(data).hexdigest()
         mapping: dict[int, int] | None = None
-        if modified and old_sha != new_sha:
+        if needed and old_sha != new_sha:
             mapping = await _mapping(old, data, old_sha, new_sha)  # 比對期間不持有任何鎖
         async with kb_lock():
             target = await _target(db, item_id)
             if target.stored.sha256 != stored_sha:
                 raise ConflictError(REASON_CHANGED)
-            async with store.pages_lock():
+            async with store.pages_lock(), page_links.links_lock():
                 current = await _user_pages(db, item_id)  # 比對期間新存的修正也會移動
                 unchanged = old_sha == new_sha and await store.document(db, item_id) is not None
                 if unchanged:
                     return await _replace_file(db, target, data)
-                if current and mapping is None and old_sha != new_sha:
-                    continue  # 原本沒有修正、期間才出現:放開鎖回去比對
+                if mapping is None and old_sha != new_sha and await _needs_matching(db, item_id, current):
+                    continue  # 原本不必比對、期間才出現修正或連結:放開鎖回去比對
                 if mapping is None:  # 沒有修正,或只是替同一份內容建立頁資料
                     mapping = {p.pdf_page: p.pdf_page for p in current}
                 if not set(_lost(current, mapping)) <= set(confirmed):
                     raise ConflictError(REASON_LOST_PAGES)
 
                 async def write(file_sha256: str, pages: plan.Plan = planned,
-                                kept: list[_UserPage] = current, moved: dict[int, int] = mapping) -> None:
-                    await _write_pages(db, item_id, file_sha256, pages, kept, moved)
+                                kept: list[_UserPage] = current, moved: dict[int, int] = mapping,
+                                replaced: bool = old_sha != new_sha) -> None:
+                    await _write_update(db, item_id, file_sha256, pages, kept, moved, replaced=replaced)
 
                 return await _replace_file(db, target, data, write)
     raise ConflictError(REASON_CHANGED)

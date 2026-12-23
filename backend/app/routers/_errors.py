@@ -7,6 +7,7 @@ from app.services.library.errors import (
     InvalidInputError,
     LibraryError,
     NotFoundError,
+    OutOfRangeError,
 )
 from app.services.library.kb_files import KbFileError
 from app.services.library.kb_location import KbLocationError
@@ -15,6 +16,8 @@ from app.services.library.kb_location import KbLocationError
 def to_http(exc: Exception) -> HTTPException:
     if isinstance(exc, KbLocationError):
         return HTTPException(status_code=503, detail=str(exc))
+    if isinstance(exc, OutOfRangeError):
+        return HTTPException(status_code=422, detail=exc.message)
     if isinstance(exc, InvalidInputError):
         return HTTPException(status_code=400, detail=exc.message)
     if isinstance(exc, NotFoundError):

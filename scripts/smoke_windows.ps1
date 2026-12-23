@@ -25,6 +25,10 @@
                  waiting because the component is needed, page 2 must render as a JPEG, a correction saved on
                  page 2 must come back from the page and from the document, and pages 3-5 stay pending. That
                  covers the pdfium native library, migration 0005 and the path without the component.
+                 Then the page links (migration 0006): it imports a tiny recording whose two sentences say page 3 and
+                 page 2, links "smoke-scan.pdf" to it (two page marks, offset unknown, PDF pages 3 and 2), sets the
+                 offset to 2 (the first mark is read back on PDF page 5), pins the second mark to PDF page 1, reads
+                 it back with a new GET, changes the offset to 1 and checks 4 and 1.
                  Then it PATCHes the setting text_model and reads it back, which proves that migration 0003
                  (the settings table) ran in the bundle.
                  Finally it imports a document: it writes an ASCII "smoke-doc.txt" (alpha line, blank line, beta line)
@@ -67,7 +71,7 @@
     12  [SMOKE-START]    the server exited early or never became healthy
     13  [SMOKE-DATA]     creating a category, reading it back, its folder, the settings write-and-read-back, the
                         document, concept graph or PDF scan/import/read-back, the scanned PDF without the component,
-                        or the conversation and speech route checks failed
+                        page links, or the conversation and speech route checks failed
     14  [SMOKE-SELFTEST] --self-test exited with a non-zero code or did not print "self-test ok"
     15  [SMOKE-COMPONENT] the component state is not what it should be, or download/install/remove or the
                         recognition of the scanned PDF failed
@@ -364,7 +368,7 @@ function Import-SmokeScanPdf([string]$Base, [string]$DataDir, $CategoryId, [int]
             throw ("the import failed: " + ($imported | ConvertTo-Json -Compress))
         }
     } catch {
-        throw (New-SmokeError $Code ("$Tag importing " + $SmokeScanPdf + " failed (are pdfium and migration 0005 in this bundle?): " + $_.Exception.Message))
+        throw (New-SmokeError $Code ("$Tag importing " + $SmokeScanPdf + " failed (are pdfium and the database migrations 0005 and 0006 in this bundle?): " + $_.Exception.Message))
     }
     return $imported[0].item_id
 }
@@ -434,6 +438,67 @@ function Test-SmokeScanWithoutComponent([string]$Base, [string]$DataDir, $Catego
         throw (New-SmokeError 13 ("$tag the document reports page_count " + $document.page_count + " and pending pages '" + $pending + "' (expected 5 and 3,4,5)"))
     }
     Write-Host "$tag ok: page correction saved and read back; pages 3-5 still pending"
+    return $id
+}
+
+function Invoke-SmokeJson([string]$Uri, [string]$Method, [string]$Json, [int]$Expected, [string]$Tag) {
+    # A write with a JSON body (ASCII); fails with exit 13 when the status is not the expected one.
+    try {
+        $response = Invoke-SmokeHttp $Uri $Method "application/json" ([System.Text.Encoding]::ASCII.GetBytes($Json))
+    } catch {
+        throw (New-SmokeError 13 ("$Tag $Method " + $Uri + " failed: " + $_.Exception.Message))
+    }
+    if ($response.Status -ne $Expected) {
+        throw (New-SmokeError 13 ("$Tag $Method " + $Uri + " answered " + $response.Status + " (expected $Expected; did migration 0006 run in this bundle?). Body: " + $response.Body))
+    }
+    if ($response.Body) { return $response.Body | ConvertFrom-Json }
+}
+
+function Get-SmokePdfPages($Links) {
+    return (@($Links.marks) | ForEach-Object { $_.pdf_page }) -join ","
+}
+
+function Test-SmokePageLinks([string]$Base, [string]$DataDir, $CategoryId, $PdfId) {
+    $tag = "[SMOKE-DATA]"
+    # A recording with two sentences, "3<page>" and "2<page>" (U+9801 = page); the script itself stays ASCII.
+    $source = Join-Path $DataDir "smoke-linksrc"
+    New-Item -ItemType Directory -Force -Path $source | Out-Null
+    $prefix = "smoke-link"
+    $page = [string][char]0x9801
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllBytes((Join-Path $source ($prefix + ".audio.mp3")), [System.Text.Encoding]::ASCII.GetBytes("ID3smoke"))
+    [System.IO.File]::WriteAllText((Join-Path $source ($prefix + ".polished.txt")), "3$page`r`n2$page`r`n", $utf8)
+    [System.IO.File]::WriteAllText((Join-Path $source ($prefix + ".polished.srt")), "1`r`n00:00:01,000 --> 00:00:02,000`r`n3$page`r`n`r`n2`r`n00:00:03,000 --> 00:00:04,000`r`n2$page`r`n", $utf8)
+    $body = @{ source_dir = $source; prefixes = @($prefix); category_id = $CategoryId } | ConvertTo-Json -Compress
+    $imported = @(Invoke-SmokeJson ($Base + $ApiBase + "/imports/") "Post" $body 200 $tag | ForEach-Object { $_ })
+    if ($imported.Count -ne 1 -or $imported[0].error -or $null -eq $imported[0].item_id) {
+        throw (New-SmokeError 13 ("$tag importing the recording failed: " + ($imported | ConvertTo-Json -Compress)))
+    }
+    $links = $Base + $ApiBase + "/items/" + $imported[0].item_id + "/page-links"
+    $offsetUrl = $Base + $ApiBase + "/items/" + $PdfId + "/page-offset"
+
+    $linked = Invoke-SmokeJson ($links + "/documents") "Post" (@{ document_ids = @($PdfId) } | ConvertTo-Json -Compress) 200 $tag
+    $offset = @($linked.documents)[0].offset
+    if (@($linked.marks).Count -ne 2 -or $null -ne $offset -or (Get-SmokePdfPages $linked) -ne "3,2") {
+        throw (New-SmokeError 13 ("$tag linking must give two marks on PDF pages 3,2 with an unknown offset. Got: " + ($linked | ConvertTo-Json -Depth 4 -Compress)))
+    }
+    Invoke-SmokeJson $offsetUrl "Put" '{"offset":2}' 204 $tag | Out-Null
+    $moved = Get-SmokeJson $links 13 $tag
+    if ((Get-SmokePdfPages $moved) -ne "5,4") {
+        throw (New-SmokeError 13 ("$tag with offset 2 the PDF pages must be 5,4, got " + (Get-SmokePdfPages $moved)))
+    }
+    $second = @($moved.marks)[1].id
+    Invoke-SmokeJson ($links + "/marks/" + $second) "Patch" '{"pdf_page":1}' 200 $tag | Out-Null
+    $pinned = Get-SmokeJson $links 13 $tag
+    if ((Get-SmokePdfPages $pinned) -ne "5,1") {
+        throw (New-SmokeError 13 ("$tag the chosen page was not read back (expected 5,1), got " + (Get-SmokePdfPages $pinned)))
+    }
+    Invoke-SmokeJson $offsetUrl "Put" '{"offset":1}' 204 $tag | Out-Null
+    $final = Get-SmokeJson $links 13 $tag
+    if ((Get-SmokePdfPages $final) -ne "4,1") {
+        throw (New-SmokeError 13 ("$tag with offset 1 the PDF pages must be 4,1 (the chosen one stays), got " + (Get-SmokePdfPages $final)))
+    }
+    Write-Host "$tag ok: recording linked to the PDF, offset and chosen page saved and read back"
 }
 
 function Get-SmokePageOffset([string]$DataDir, $ItemId) {
@@ -628,7 +693,10 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
 
         # Scanned PDF without the component: pdfium, migration 0005, waiting state, page image, correction.
         # It goes before the other document imports: they all need the 0005 tables, and this message names them.
-        Test-SmokeScanWithoutComponent $base $dataDir $created.id
+        $scanId = Test-SmokeScanWithoutComponent $base $dataDir $created.id
+
+        # Page links (migration 0006): link a recording to the scanned PDF, write, read back.
+        Test-SmokePageLinks $base $dataDir $created.id $scanId
 
         # Document import: write a tiny ASCII text file, scan it, import it, read it back. The source folder is
         # inside the throw-away data directory but outside the knowledge base folder.

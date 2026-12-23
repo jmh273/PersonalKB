@@ -10,9 +10,11 @@ import { getItem } from '../services/api'
 import type { Item } from '../services/api'
 import { getDocument, originalUrl } from '../services/documents'
 import type { DocLine, DocPageNote, DocumentRead } from '../services/documents'
+import { getLinkedRecordings } from '../services/pageLinks'
 import { recognizeDocument } from '../services/recognition'
 import { useLibraryStore } from '../stores/library'
 import { parseLineRange } from '../utils/lineRange'
+import { deleteTargetOf } from '../utils/pageLinks'
 
 const route = useRoute()
 const router = useRouter()
@@ -24,7 +26,8 @@ const doc = ref<DocumentRead | null>(null)
 const loadError = ref('')
 const root = ref<HTMLElement | null>(null)
 const menuOpen = ref(false)
-const confirmingDelete = ref(false)
+// 刪除確認的內容;空字串 = 沒在確認
+const deleteTarget = ref('')
 const confirmingRecognize = ref(false)
 const actionError = ref('')
 const editor = ref<InstanceType<typeof PageEditor> | null>(null)
@@ -182,8 +185,25 @@ async function changeCategory(event: Event): Promise<void> {
   menuOpen.value = false
 }
 
+async function askDelete(): Promise<void> {
+  menuOpen.value = false
+  const current = item.value
+  if (!current) return
+  let linkedRecordings = 0
+  if (current.doc_type === 'pdf') {
+    // 查不到就不開確認
+    try {
+      linkedRecordings = (await getLinkedRecordings(current.id)).count
+    } catch (e) {
+      actionError.value = e instanceof Error ? e.message : String(e)
+      return
+    }
+  }
+  deleteTarget.value = deleteTargetOf(current.title, linkedRecordings)
+}
+
 async function confirmDelete(): Promise<void> {
-  confirmingDelete.value = false
+  deleteTarget.value = ''
   if (!item.value) return
   const deleted = await store.removeItem(item.value.id)
   if (!deleted) return
@@ -222,7 +242,7 @@ const error = computed(
                 重新辨識
               </button>
             </template>
-            <button type="button" data-testid="delete-btn" @click="confirmingDelete = true; menuOpen = false">
+            <button type="button" data-testid="delete-btn" @click="askDelete">
               刪除
             </button>
           </div>
@@ -284,11 +304,11 @@ const error = computed(
         @cancel="confirmingRecognize = false"
       />
       <ConfirmDialog
-        v-if="confirmingDelete"
-        :target="item.title"
+        v-if="deleteTarget"
+        :target="deleteTarget"
         confirm-label="刪除"
         @confirm="confirmDelete"
-        @cancel="confirmingDelete = false"
+        @cancel="deleteTarget = ''"
       />
     </template>
   </div>

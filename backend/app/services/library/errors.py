@@ -17,3 +17,7 @@ class NotFoundError(LibraryError):
 
 class ConflictError(LibraryError):
     """與現況衝突、作業失敗(409)。"""
+
+
+class OutOfRangeError(LibraryError):
+    """數值超出範圍(422)。"""

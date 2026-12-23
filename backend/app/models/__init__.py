@@ -6,6 +6,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -113,6 +114,8 @@ class PdfDocument(Base):
     content_sha256: Mapped[str] = mapped_column(String(64), default="", server_default="")
     page_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
     page_offset_manual: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # 手動位移在更新 PDF 後推不出新值(page-links D7)
+    page_offset_check: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class DocPage(Base):
@@ -301,3 +304,82 @@ class TurnSource(Base):
     excerpt: Mapped[str] = mapped_column(Text)
 
     turn: Mapped[ConversationTurn] = relationship(back_populates="sources")
+
+
+class RecordingDoc(Base):
+    """錄音連到的 PDF(page-links D2)。`sort_order` 最小者是主講義。"""
+
+    __tablename__ = "recording_docs"
+
+    recording_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), primary_key=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), primary_key=True)
+    sort_order: Mapped[int] = mapped_column(Integer)
+
+
+class RecordingDocRange(Base):
+    """「這句之後都用這份」的分界。"""
+
+    __tablename__ = "recording_doc_ranges"
+    __table_args__ = (
+        CheckConstraint("cue_repeats >= 1", name="ck_recording_doc_ranges_cue_repeats"),
+        UniqueConstraint("recording_id", "from_ms", name="uq_recording_doc_ranges_from"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    recording_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"))
+    document_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"))
+    from_ms: Mapped[int] = mapped_column(Integer)
+    cue_text: Mapped[str] = mapped_column(Text)
+    cue_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cue_repeats: Mapped[int] = mapped_column(Integer)
+    check_reason: Mapped[str | None] = mapped_column(String(20), nullable=True)
+
+
+class PageMark(Base):
+    """一筆頁次(page-links D2)。欄位意義同 `services/page_links/types.Mark`。"""
+
+    __tablename__ = "page_marks"
+    __table_args__ = (
+        CheckConstraint("origin IN ('auto', 'manual')", name="ck_page_marks_origin"),
+        CheckConstraint("cue_repeats >= 1", name="ck_page_marks_cue_repeats"),
+        CheckConstraint("state IN ('active', 'deleted', 'detached')", name="ck_page_marks_state"),
+        CheckConstraint(
+            "check_reason IS NULL OR check_reason IN ('corrected', 'cue_changed', 'cue_missing', 'doc_changed')",
+            name="ck_page_marks_check_reason",
+        ),
+        CheckConstraint("pdf_page IS NULL OR document_id IS NOT NULL", name="ck_page_marks_page_has_document"),
+        CheckConstraint("origin != 'manual' OR pdf_page IS NOT NULL", name="ck_page_marks_manual_page"),
+        CheckConstraint("origin != 'auto' OR spoken_page IS NOT NULL", name="ck_page_marks_auto_spoken"),
+        CheckConstraint(
+            "(moved_pdf_page IS NULL) = (moved_document_id IS NULL)", name="ck_page_marks_moved_pair"
+        ),
+        Index("ix_page_marks_recording", "recording_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    recording_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"))
+    origin: Mapped[str] = mapped_column(String(10))
+    state: Mapped[str] = mapped_column(String(10))
+    start_ms: Mapped[int] = mapped_column(Integer)
+    cue_text: Mapped[str] = mapped_column(Text)
+    cue_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cue_repeats: Mapped[int] = mapped_column(Integer)
+    seq: Mapped[int] = mapped_column(Integer)
+    spoken_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    document_id: Mapped[int | None] = mapped_column(
+        ForeignKey("items.id", ondelete="CASCADE"), nullable=True
+    )
+    pdf_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    moved_pdf_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    moved_document_id: Mapped[int | None] = mapped_column(ForeignKey("items.id"), nullable=True)
+    check_reason: Mapped[str | None] = mapped_column(String(20), nullable=True)
+
+
+class RecordingParse(Base):
+    """這筆錄音的頁次是由哪一版逐字稿、哪一版規則解析的(page-links D5)。"""
+
+    __tablename__ = "recording_parses"
+
+    recording_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), primary_key=True)
+    srt_sha256: Mapped[str] = mapped_column(String(64))
+    rule: Mapped[str] = mapped_column(String(20))

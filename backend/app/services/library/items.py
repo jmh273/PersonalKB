@@ -9,7 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Category, Item
 from app.schemas.library import Cue, TranscriptRead
+from app.services.documents.recognition import store as page_store
 from app.services.library import kb_files, layout, transcripts
+from app.services.library.cues import read_cues
 from app.services.library.errors import ConflictError, NotFoundError
 from app.services.library.locks import kb_lock
 from app.services.library.names import name_key, unique_title
@@ -19,6 +21,7 @@ from app.services.library.roles import (
     ROLE_POLISHED_SRT,
     ROLE_POLISHED_TXT,
 )
+from app.services.page_links import store as page_links
 
 
 async def list_items(db: AsyncSession, category_id: int | None = None) -> list[Item]:
@@ -92,8 +95,15 @@ async def move_item(db: AsyncSession, item_id: int, category_id: int) -> Item:
         return item
 
 
+async def _unlink_everywhere(db: AsyncSession, document_id: int) -> None:
+    """刪除 PDF 前,在每筆連到它的錄音解除(page-links D4):只靠 CASCADE 的話指定過的頁次會直接消失。"""
+    for recording_id in await page_links.linked_recordings(db, document_id):
+        await page_links.remove_link(db, recording_id, document_id)
+
+
 async def delete_item(db: AsyncSession, item_id: int) -> None:
-    async with kb_lock():
+    # 取鎖順序固定:kb → pages → links。持 pages_lock:背景補建頁資料不會寫到剛刪掉的項目
+    async with kb_lock(), page_store.pages_lock(), page_links.links_lock():
         item = await get_item(db, item_id)
         category = await _category_of(db, item)
         pairs = [
@@ -104,6 +114,7 @@ async def delete_item(db: AsyncSession, item_id: int) -> None:
         op_id = uuid.uuid4().hex
         await asyncio.to_thread(kb_files.apply_renames, op_id, pairs)
         try:
+            await _unlink_everywhere(db, item.id)
             await db.delete(item)
             await db.commit()
         except BaseException:
@@ -136,14 +147,8 @@ async def read_transcript(db: AsyncSession, item_id: int) -> TranscriptRead:
         raise ConflictError(f"{txt_path.name}:{exc}") from exc
     cues: list[Cue] | None = None
     if ROLE_POLISHED_SRT in {file.role for file in item.files}:
-        srt_path = await role_path(db, item_id, ROLE_POLISHED_SRT)
-        try:
-            parsed = transcripts.parse_srt(
-                transcripts.decode_text(await asyncio.to_thread(srt_path.read_bytes))
-            )
-        except transcripts.TranscriptError:
-            parsed = []
-        if parsed and transcripts.starts_non_decreasing([c.start_ms for c in parsed]):
+        parsed = await read_cues(await role_path(db, item_id, ROLE_POLISHED_SRT))
+        if parsed is not None:
             cues = [Cue(start_ms=c.start_ms, end_ms=c.end_ms, text=c.text) for c in parsed]
     return TranscriptRead(cues=cues, lines=lines)
 

@@ -37,6 +37,7 @@ REASON_EDITED = "這一頁有修正的文字,重新辨識會取代它"
 REASON_START_FAILED = "辨識元件無法啟動"
 REASON_FILE_REPLACED = "知識庫內的檔案已被更換,請重新匯入或更新"
 REASON_FILE_MISSING = "找不到知識庫內的檔案"
+REASON_PLAN_STALE = "檔案在讀取期間變動了,請再試一次"
 # 元件狀態碼 → 顯示的原因;maintenance 是暫時的,不算不可用
 UNAVAILABLE_REASONS = {
     "not_installed": "需要辨識元件",
@@ -190,6 +191,47 @@ async def page_image(db: AsyncSession, item_id: int, pdf_page: int) -> tuple[byt
     except pdf_render.RenderError as exc:
         raise ConflictError("這一頁無法轉成圖片") from exc
     return await asyncio.to_thread(pdf_render.encode_jpeg, image), version
+
+
+# --- 給其他功能:沒有頁資料的 PDF 建立計畫(page-links D8)---
+
+
+@dataclass(frozen=True)
+class PlanDraft:
+    """算好、還沒寫入的計畫。"""
+
+    item_id: int
+    file_sha256: str  # 算計畫時紀錄上的原檔雜湊:寫入前比對
+    data_sha256: str
+    planned: plan.Plan
+
+
+async def draft_plan(db: AsyncSession, item_id: int) -> PlanDraft | None:
+    """讀原檔(讀不到丟 ConflictError);沒有頁資料時算出計畫。很慢,呼叫端 MUST NOT 持有任何鎖。"""
+    target = await _pdf(db, item_id)
+    file_sha256 = target.item.files[0].sha256
+    try:
+        data = await _read(target.path)
+    except NotFoundError as exc:
+        raise ConflictError(exc.message) from exc
+    if await store.document(db, item_id) is not None:
+        return None
+    try:
+        planned = await plan.plan_pages(data)
+    except ExtractError as exc:
+        raise ConflictError(exc.reason) from exc
+    return PlanDraft(item_id, file_sha256, hashlib.sha256(data).hexdigest(), planned)
+
+
+async def save_plan(db: AsyncSession, draft: PlanDraft) -> bool:
+    """呼叫端持有 `pages_lock`、負責提交。期間已經有頁資料就什麼都不做(不可蓋掉使用者的修正)。"""
+    if await store.document(db, draft.item_id) is not None:
+        return False
+    current = await db.get(Item, draft.item_id, populate_existing=True)
+    if current is None or not current.files or current.files[0].sha256 != draft.file_sha256:
+        raise ConflictError(REASON_PLAN_STALE)
+    await plan.apply_plan(db, draft.item_id, draft.data_sha256, draft.planned)
+    return True
 
 
 # --- 寫入(呼叫端持有 kb_lock)---

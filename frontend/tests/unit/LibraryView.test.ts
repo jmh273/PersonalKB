@@ -15,6 +15,7 @@ vi.mock('../../src/services/api', () => ({
   previewUpdate: vi.fn(),
 }))
 
+vi.mock('../../src/services/pageLinks', () => ({ getLinkedRecordings: vi.fn() }))
 vi.mock('../../src/services/recognition', () => ({
   getRecognitionStatus: vi.fn(),
   recognizeDocument: vi.fn(),
@@ -25,6 +26,7 @@ vi.mock('../../src/services/indexing', () => ({
 }))
 
 import * as api from '../../src/services/api'
+import * as pageLinks from '../../src/services/pageLinks'
 import * as indexing from '../../src/services/indexing'
 import * as recognition from '../../src/services/recognition'
 import type { RecognitionItem } from '../../src/services/recognition'
@@ -34,6 +36,7 @@ import { createAppRouter } from '../../src/router'
 import LibraryView from '../../src/views/LibraryView.vue'
 
 const m = vi.mocked(api)
+const pl = vi.mocked(pageLinks)
 const ix = vi.mocked(indexing)
 const rc = vi.mocked(recognition)
 
@@ -645,5 +648,57 @@ describe('LibraryView 更新前的預先檢查(pdf-ocr)', () => {
     expect(wrapper.get('[data-testid="error"]').text()).toBe('來源檔不存在')
     expect(wrapper.find('[data-testid="confirm-target"]').exists()).toBe(false)
     expect(m.updateItemFromSource).not.toHaveBeenCalled()
+  })
+})
+
+describe('LibraryView 刪除 PDF 的確認內容', () => {
+  const pdf = () => item({ id: 7, kind: 'document', doc_type: 'pdf', title: '講義甲', duration_s: null })
+  async function askDelete(wrapper: Awaited<ReturnType<typeof mountView>>['wrapper'], id = 7) {
+    await wrapper.get(`[data-testid="item-menu-${id}"]`).trigger('click')
+    await wrapper.get(`[data-testid="item-delete-${id}"]`).trigger('click')
+    await flushPromises()
+  }
+
+  it('有錄音連到它:寫明筆數;確認後刪除', async () => {
+    pl.getLinkedRecordings.mockResolvedValue({ count: 2 })
+    m.deleteItem.mockResolvedValue(undefined)
+    const { wrapper } = await mountView([pdf()])
+    await askDelete(wrapper)
+    expect(pl.getLinkedRecordings).toHaveBeenCalledWith(7)
+    expect(wrapper.get('[data-testid="confirm-target"]').text()).toBe(
+      '講義甲:2 筆錄音的頁次連結會一起移除',
+    )
+    await wrapper.get('[data-testid="confirm-ok"]').trigger('click')
+    await flushPromises()
+    expect(m.deleteItem).toHaveBeenCalledWith(7)
+  })
+
+  it('沒有錄音連到它:只有標題', async () => {
+    pl.getLinkedRecordings.mockResolvedValue({ count: 0 })
+    const { wrapper } = await mountView([pdf()])
+    await askDelete(wrapper)
+    expect(wrapper.get('[data-testid="confirm-target"]').text()).toBe('講義甲')
+  })
+
+  it('非 PDF 不查詢', async () => {
+    const { wrapper } = await mountView([
+      item({ id: 1 }),
+      item({ id: 8, kind: 'document', doc_type: 'docx', title: '文件' }),
+    ])
+    await askDelete(wrapper, 8)
+    expect(wrapper.get('[data-testid="confirm-target"]').text()).toBe('文件')
+    await wrapper.get('[data-testid="confirm-cancel"]').trigger('click')
+    await askDelete(wrapper, 1)
+    expect(wrapper.find('[data-testid="confirm-ok"]').exists()).toBe(true)
+    expect(pl.getLinkedRecordings).not.toHaveBeenCalled()
+  })
+
+  it('查詢失敗:顯示原因,不開確認', async () => {
+    pl.getLinkedRecordings.mockRejectedValue(new Error('讀不到連結'))
+    const { wrapper } = await mountView([pdf()])
+    await askDelete(wrapper)
+    expect(wrapper.get('[data-testid="error"]').text()).toBe('讀不到連結')
+    expect(wrapper.find('[data-testid="confirm-ok"]').exists()).toBe(false)
+    expect(m.deleteItem).not.toHaveBeenCalled()
   })
 })

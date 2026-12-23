@@ -300,3 +300,111 @@ async def test_delete_document_removes_its_original_file(client: AsyncClient, kb
     assert not (kb_dir / "doc-del-講義" / "報告.pdf").exists()
     assert list((kb_dir / "doc-del-講義").iterdir()) == []
     assert _journal_is_empty()
+
+
+# --- 刪除有頁次連結的項目(page-links D4)---
+
+
+async def test_deleting_a_linked_pdf_unlinks_it_from_every_recording_first(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, clean_db: None
+) -> None:
+    from tests.unit.page_links_helpers import MINUS, PLUS, by_second, marks, pdf, recording
+
+    first, second = await recording(client, tmp_path, "一"), await recording(client, tmp_path, "二")
+    a, b = await pdf(client, kb_dir, "甲", PLUS), await pdf(client, kb_dir, "乙", MINUS)
+    body = await first.link(a, b)
+    await second.link(a, b)
+    await first.patch(by_second(body, 10)["id"], pdf_page=9)  # 指定過:只靠 CASCADE 會讓這列消失
+    await first.patch(by_second(body, 40)["id"], document_id=b.item_id)
+    assert (await client.delete(f"{ITEMS}{a.item_id}")).status_code == 204
+    for rec, expected in ((first, [(40, 40, 37, b.item_id)]), (second, [])):
+        assert marks(await rec.read()) == expected
+    # 逐字稿更新後,原屬甲的句子仍不轉到乙(先證明真的重新解析過)
+    await first.update([(10, "今天先看30頁的圖"), (20, "接著翻到31頁"), (40, "回家看40頁"), (50, "再看45頁")])
+    assert [m[1] for m in marks(await first.read())] == [40, 45]
+
+
+async def test_a_failed_pdf_delete_leaves_the_links(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, clean_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.database import async_session_factory
+    from tests.unit.page_links_helpers import PLUS, pdf, recording
+
+    rec = await recording(client, tmp_path)
+    a = await pdf(client, kb_dir, "甲", PLUS)
+    before = await rec.link(a)
+
+    def locked(source: object, target: object) -> None:
+        raise OSError("正在使用")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("app.services.library.kb_files.os.rename", locked)
+        assert (await client.delete(f"{ITEMS}{a.item_id}")).status_code == 409
+    assert await rec.read() == before
+
+    async def broken(self: object) -> None:
+        raise OSError("提交失敗")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(type(async_session_factory()), "commit", broken)
+        with pytest.raises(OSError, match="提交失敗"):
+            await client.delete(f"{ITEMS}{a.item_id}")
+    assert await rec.read() == before
+    assert a.path.is_file()
+
+
+async def test_deleting_a_recording_leaves_the_pdf_its_offset_and_other_recordings(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, clean_db: None
+) -> None:
+    from tests.unit.page_links_helpers import PLUS, pdf, recording
+
+    first, second = await recording(client, tmp_path, "一"), await recording(client, tmp_path, "二")
+    a = await pdf(client, kb_dir, "甲", PLUS)
+    await first.link(a)
+    before = await second.link(a)
+    assert (await client.delete(f"{ITEMS}{first.item_id}")).status_code == 204
+    after = await second.read()
+    assert after["marks"] == before["marks"]
+    assert (after["documents"][0]["offset"], after["documents"][0]["other_recordings"]) == (2, 0)
+
+
+async def test_deleting_waits_for_a_background_page_plan(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, clean_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """升級前匯入的掃描檔在背景補建頁資料時被刪:刪除等它寫完,不可讓它寫到已不存在的項目。"""
+    import asyncio
+
+    from app.database import async_session_factory
+    from app.services.documents.recognition import plan, store
+    from app.services.index import segments
+    from tests.unit.recognition_helpers import add_pdf, scanned_pdf
+
+    stored = await add_pdf(kb_dir, scanned_pdf(2), "升級前", planned=False)
+    real, entered, release = plan.apply_plan, asyncio.Event(), asyncio.Event()
+
+    async def slow(*args: object) -> None:
+        entered.set()
+        await release.wait()
+        await real(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(plan, "apply_plan", slow)
+
+    async def background() -> None:
+        async with async_session_factory() as db:
+            item = await db.get(Item, stored.item_id)
+            assert item is not None
+            await segments._plan_missing(db, item, stored.path)
+
+    planning = asyncio.create_task(background())
+    await asyncio.wait_for(entered.wait(), 30)
+    deleting = asyncio.create_task(client.delete(f"{ITEMS}{stored.item_id}"))
+
+    async def delete_has_arrived() -> None:
+        """不是在等頁資料的鎖,就是(沒有鎖時)已經刪完。"""
+        while not deleting.done() and not getattr(store.pages_lock(), "_waiters", None):
+            await asyncio.sleep(0.005)
+
+    await asyncio.wait_for(delete_has_arrived(), 30)
+    release.set()
+    await asyncio.wait_for(planning, 30)
+    assert (await asyncio.wait_for(deleting, 30)).status_code == 204

@@ -4,8 +4,10 @@ import { useSourceUpdate } from '../composables/useSourceUpdate'
 import { useLibraryStore } from '../stores/library'
 import type { Item } from '../services/api'
 import type { IndexItemState } from '../services/indexing'
+import { getLinkedRecordings } from '../services/pageLinks'
 import { recognizeDocument, type RecognitionItem } from '../services/recognition'
 import { formatDate, formatDuration } from '../utils/format'
+import { deleteTargetOf } from '../utils/pageLinks'
 import ConfirmDialog from './ConfirmDialog.vue'
 import RecognitionStatus from './RecognitionStatus.vue'
 
@@ -29,7 +31,7 @@ function indexLabel(state: IndexItemState, reason: string | null): string {
 
 const store = useLibraryStore()
 const openMenuId = ref<number | null>(null)
-const pendingDelete = ref<Item | null>(null)
+const pendingDelete = ref<{ id: number; target: string } | null>(null)
 const {
   pending: pendingUpdate,
   checking,
@@ -63,9 +65,22 @@ async function confirmDelete(): Promise<void> {
   if (target) await store.removeItem(target.id)
 }
 
-function askDelete(item: Item): void {
+let deleteAsked = 0
+async function askDelete(item: Item): Promise<void> {
   openMenuId.value = null
-  pendingDelete.value = item
+  const mine = ++deleteAsked
+  let linkedRecordings = 0
+  if (item.doc_type === 'pdf') {
+    // 查不到就不開確認:不能在不知道會連帶移除什麼時讓使用者按下去
+    try {
+      linkedRecordings = (await getLinkedRecordings(item.id)).count
+    } catch (e) {
+      if (mine === deleteAsked) store.error = e instanceof Error ? e.message : String(e)
+      return
+    }
+  }
+  if (mine !== deleteAsked) return
+  pendingDelete.value = { id: item.id, target: deleteTargetOf(item.title, linkedRecordings) }
 }
 
 async function askUpdate(item: Item): Promise<void> {
@@ -156,7 +171,7 @@ async function retry(item: Item): Promise<void> {
   </ul>
   <ConfirmDialog
     v-if="pendingDelete"
-    :target="pendingDelete.title"
+    :target="pendingDelete.target"
     confirm-label="刪除"
     @confirm="confirmDelete"
     @cancel="pendingDelete = null"

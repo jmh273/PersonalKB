@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory } from 'vue-router'
+import { defineComponent, h, ref } from 'vue'
 
 vi.mock('../../src/services/api', () => ({
   listCategories: vi.fn(),
@@ -12,16 +13,35 @@ vi.mock('../../src/services/api', () => ({
   getTranscript: vi.fn(),
   audioUrl: (id: number) => `/api/v1/items/${id}/audio`,
 }))
+vi.mock('../../src/services/pageLinks', () => ({
+  getPageLinks: vi.fn(),
+  setPageOffset: vi.fn(),
+  linkDocuments: vi.fn(),
+  reorderDocuments: vi.fn(),
+  unlinkDocument: vi.fn(),
+  addMark: vi.fn(),
+  patchMark: vi.fn(),
+  deleteMark: vi.fn(),
+  addRange: vi.fn(),
+  confirmRange: vi.fn(),
+  deleteRange: vi.fn(),
+}))
 // 注入:jsdom 的版面矩形全是 0,「看不看得到」由測試決定
 vi.mock('../../src/utils/scroll', () => ({ isOutOfView: vi.fn() }))
 
 import * as api from '../../src/services/api'
 import type { Item, Transcript } from '../../src/services/api'
 import { createAppRouter } from '../../src/router'
+import * as pageLinks from '../../src/services/pageLinks'
+import type { PageLinksRead } from '../../src/services/pageLinks'
+import { doc, docB, links, mark } from './pageLinksFakes'
+import { FakeImage } from './imageFake'
 import { isOutOfView } from '../../src/utils/scroll'
 import PlayerView from '../../src/views/PlayerView.vue'
 
 const m = vi.mocked(api)
+const pl = vi.mocked(pageLinks)
+const noLinks: PageLinksRead = { documents: [], ranges: [], marks: [] }
 const outOfView = vi.mocked(isOutOfView)
 
 // 替身 HTMLMediaElement 屬性
@@ -67,6 +87,14 @@ function item(over: Partial<Item> = {}): Item {
   }
 }
 
+// 「離開頁面」只卸載播放頁、不卸載整個 app:app 一卸載 router 會把目前路由重設成 `/`
+const onPage = ref(true)
+const Host = defineComponent({ setup: () => () => (onPage.value ? h(PlayerView) : null) })
+async function leave(): Promise<void> {
+  onPage.value = false
+  await flushPromises()
+}
+
 async function mountView(opts: { transcript?: Transcript; item?: Partial<Item>; url?: string } = {}) {
   m.getItem.mockResolvedValue(item(opts.item))
   m.getTranscript.mockResolvedValue(opts.transcript ?? { cues, lines: cues.map((c) => c.text) })
@@ -78,12 +106,13 @@ async function mountView(opts: { transcript?: Transcript; item?: Partial<Item>; 
   const router = createAppRouter(createMemoryHistory())
   await router.push(opts.url ?? '/items/1/play')
   await router.isReady()
-  const wrapper = mount(PlayerView, { attachTo: document.body, global: { plugins: [createPinia(), router] } })
+  const wrapper = mount(Host, { attachTo: document.body, global: { plugins: [createPinia(), router] } })
   await flushPromises()
   return { wrapper, router }
 }
 
 beforeEach(() => {
+  onPage.value = true
   vi.resetAllMocks()
   media.currentTime = 0
   media.duration = 100
@@ -93,11 +122,15 @@ beforeEach(() => {
   scrollIntoView.mockReset()
   outOfView.mockReturnValue(false)
   installMediaStubs()
+  pl.getPageLinks.mockResolvedValue(noLinks)
+  FakeImage.reset(true)
+  vi.stubGlobal('Image', FakeImage)
 })
 
 afterEach(() => {
   document.body.innerHTML = ''
   vi.useRealTimers()
+  vi.unstubAllGlobals()
 })
 
 describe('PlayerView 播放控制', () => {
@@ -335,5 +368,489 @@ describe('PlayerView 頁首(app-shell)', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="error"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="breadcrumb"]').exists()).toBe(true)
+  })
+})
+
+describe('PlayerView 沒有連結時不變', () => {
+  const linkTestids = '[data-testid^="pane-"], [data-testid^="page-"], [data-testid^="mark-"], [data-testid^="pageref-"]'
+
+  it('沒有任何講義元素,版面不是並排', async () => {
+    const { wrapper } = await mountView()
+    expect(pl.getPageLinks).toHaveBeenCalledWith(1)
+    // 錨點:畫面確實掛好了
+    expect(wrapper.find('[data-testid="cue-0"]').exists()).toBe(true)
+    expect(wrapper.findAll(linkTestids)).toHaveLength(0)
+    expect(wrapper.get('.player').classes()).not.toContain('linked')
+    expect(wrapper.findAll('[data-testid="transcript"] button')).toHaveLength(3)
+    expect(wrapper.findAll('[data-testid="transcript"] li').map((l) => l.element.childElementCount))
+      .toEqual([1, 1, 1])
+  })
+
+  it('標題選單有「連結講義」;沒有逐句時間時沒有', async () => {
+    const timed = await mountView()
+    await timed.wrapper.get('[data-testid="title-menu"]').trigger('click')
+    expect(timed.wrapper.get('[data-testid="link-docs-btn"]').text()).toBe('連結講義')
+    const untimed = await mountView({ transcript: { cues: null, lines: ['甲'] } })
+    await untimed.wrapper.get('[data-testid="title-menu"]').trigger('click')
+    expect(untimed.wrapper.find('[data-testid="link-docs-btn"]').exists()).toBe(false)
+  })
+
+  it('連結資料讀取失敗:顯示原因,播放與字幕照常', async () => {
+    pl.getPageLinks.mockRejectedValue(new Error('讀不到頁次'))
+    const { wrapper } = await mountView()
+    expect(wrapper.get('[data-testid="links-error"]').text()).toBe('讀不到頁次')
+    await wrapper.get('[data-testid="cue-2"]').trigger('click')
+    expect(media.currentTime).toBe(12)
+    await wrapper.get('[data-testid="title-menu"]').trigger('click')
+    expect(wrapper.find('[data-testid="link-docs-btn"]').exists()).toBe(false)
+  })
+})
+
+// 4 秒那句講 31 頁(甲 PDF 33),12 秒那句講 34 頁(甲 PDF 36)
+const linked = (over: Partial<PageLinksRead> = {}): PageLinksRead =>
+  links({
+    marks: [
+      mark({ start_ms: 4000, cue_index: 1 }),
+      mark({ id: 2, start_ms: 12_000, cue_index: 2, printed_page: 34, pdf_page: 36 }),
+    ],
+    ...over,
+  })
+
+async function mountLinked(data: PageLinksRead = linked(), url?: string) {
+  pl.getPageLinks.mockResolvedValue(data)
+  return mountView({ url })
+}
+type View = Awaited<ReturnType<typeof mountView>>['wrapper']
+const shownPage = (w: View) =>
+  (w.get('[data-testid="pane-page"]').element as HTMLInputElement).value
+async function playTo(w: View, seconds: number) {
+  media.currentTime = seconds
+  await w.get('[data-testid="audio"]').trigger('seeked')
+  await flushPromises()
+}
+
+describe('PlayerView 字幕旁的頁碼', () => {
+  it('在句子按鈕外、名稱說得出哪一頁、多筆全部顯示', async () => {
+    const { wrapper } = await mountLinked(
+      linked({
+        marks: [
+          mark({ start_ms: 4000 }),
+          mark({ id: 3, start_ms: 4000, printed_page: 40, pdf_page: 42 }),
+        ],
+      }),
+    )
+    const sentence = wrapper.get('[data-testid="cue-1"]')
+    const row = sentence.element.parentElement!
+    const pages = [...row.querySelectorAll('[data-testid^="pageref-"]')]
+    expect(pages.map((p) => p.textContent?.trim())).toEqual(['31', '40'])
+    for (const page of pages) expect(page.parentElement!.closest('button')).toBeNull()
+    expect(pages[0]!.getAttribute('aria-label')).toBe('第 31 頁')
+    // 沒有頁次的那句不多出元素
+    expect(wrapper.get('[data-testid="cue-0"]').element.parentElement!.childElementCount).toBe(1)
+  })
+
+  it('點頁碼:講義翻過去,播放位置與狀態不變', async () => {
+    const { wrapper } = await mountLinked()
+    await playTo(wrapper, 13)
+    expect(shownPage(wrapper)).toBe('34')
+    await wrapper.get('[data-testid="pageref-1"]').trigger('click')
+    expect(shownPage(wrapper)).toBe('31')
+    expect(media.currentTime).toBe(13)
+    expect(play).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="pane-return"]').exists()).toBe(true)
+  })
+
+  it('對照:點句子 → 跳播、播放、講義跟隨', async () => {
+    const { wrapper } = await mountLinked()
+    await playTo(wrapper, 13)
+    await wrapper.get('[data-testid="pane-next"]').trigger('click')
+    await wrapper.get('[data-testid="cue-1"]').trigger('click')
+    await flushPromises()
+    expect(media.currentTime).toBe(4)
+    expect(play).toHaveBeenCalledTimes(1)
+    expect(shownPage(wrapper)).toBe('31')
+    expect(wrapper.find('[data-testid="pane-return"]').exists()).toBe(false)
+  })
+
+  it('超出範圍停用;小於 1 顯示「PDF 1」', async () => {
+    const { wrapper } = await mountLinked(
+      linked({
+        marks: [
+          mark({ start_ms: 4000, pdf_page: 87, printed_page: 85, out_of_range: true }),
+          mark({ id: 3, start_ms: 12_000, cue_index: 2, pdf_page: 1, printed_page: -1 }),
+        ],
+      }),
+    )
+    expect(wrapper.get('[data-testid="pageref-1"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="pageref-3"]').text()).toBe('PDF 1')
+    expect(wrapper.get('[data-testid="pageref-3"]').attributes('aria-label')).toBe('PDF 1')
+    expect(wrapper.get('[data-testid="pageref-3"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('頁次改變時字幕旁會更新(v-memo 的相依)', async () => {
+    pl.patchMark.mockResolvedValue(linked({ marks: [mark({ start_ms: 4000, printed_page: 32 })] }))
+    const { wrapper, router } = await mountLinked(linked(), '/items/1/play?edit=pages')
+    const input = wrapper.get('[data-testid="mark-1-page"]')
+    await input.trigger('focus')
+    ;(input.element as HTMLInputElement).value = '32'
+    await input.trigger('input')
+    await input.trigger('blur')
+    await flushPromises()
+    await router.push('/items/1/play')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="pageref-1"]').text()).toBe('32')
+    expect(wrapper.find('[data-testid="pageref-2"]').exists()).toBe(false)
+  })
+
+  it('停在字幕畫面時頁次重讀 → 同一列跟著換(v-memo 的相依)', async () => {
+    vi.useFakeTimers()
+    pl.getPageLinks.mockResolvedValueOnce(linked({ documents: [doc({ recognizing: true })] }))
+    pl.getPageLinks.mockResolvedValue(linked({ marks: [mark({ start_ms: 4000, printed_page: 32 })] }))
+    const { wrapper } = await mountView()
+    expect(wrapper.get('[data-testid="pageref-1"]').text()).toBe('31')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(wrapper.get('[data-testid="pageref-1"]').text()).toBe('32')
+    expect(wrapper.find('[data-testid="pageref-2"]').exists()).toBe(false)
+  })
+})
+
+describe('PlayerView 並排與跟隨', () => {
+  it('已連結:有講義與翻頁列、版面並排、選單沒有「連結講義」、沒有選 PDF', async () => {
+    const { wrapper } = await mountLinked()
+    expect(wrapper.get('.player').classes()).toContain('linked')
+    for (const name of ['pane-image', 'pane-prev', 'pane-page', 'pane-next', 'page-edit-btn']) {
+      expect(wrapper.find(`[data-testid="${name}"]`).exists(), name).toBe(true)
+    }
+    expect(wrapper.find('[data-testid="pane-doc"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="title-menu"]').trigger('click')
+    expect(wrapper.find('[data-testid="link-docs-btn"]').exists()).toBe(false)
+  })
+
+  it('兩份才有選單', async () => {
+    const { wrapper } = await mountLinked(linked({ documents: [doc(), docB()] }))
+    expect(wrapper.find('[data-testid="pane-doc"]').exists()).toBe(true)
+  })
+
+  it('跟著播放翻頁;翻頁後停住,按「回到目前頁」恢復', async () => {
+    const { wrapper } = await mountLinked()
+    await playTo(wrapper, 5)
+    expect(shownPage(wrapper)).toBe('31')
+    await wrapper.get('[data-testid="pane-next"]').trigger('click')
+    await playTo(wrapper, 13)
+    expect(shownPage(wrapper)).toBe('32')
+    await wrapper.get('[data-testid="pane-return"]').trigger('click')
+    expect(shownPage(wrapper)).toBe('34')
+    expect(wrapper.find('[data-testid="pane-return"]').exists()).toBe(false)
+  })
+
+  it('與字幕的跟隨互相獨立:捲字幕不影響講義', async () => {
+    const { wrapper } = await mountLinked()
+    await playTo(wrapper, 5)
+    await new Promise((r) => setTimeout(r, 120))
+    outOfView.mockReturnValue(true)
+    await wrapper.get('[data-testid="transcript"]').trigger('scroll')
+    expect(wrapper.find('[data-testid="return-btn"]').exists()).toBe(true)
+    await playTo(wrapper, 13)
+    expect(shownPage(wrapper)).toBe('34')
+    expect(wrapper.find('[data-testid="pane-return"]').exists()).toBe(false)
+  })
+
+  it('?t= 開啟時講義直接在那一頁', async () => {
+    const { wrapper } = await mountLinked(linked(), '/items/1/play?t=13')
+    await wrapper.get('[data-testid="audio"]').trigger('loadedmetadata')
+    await flushPromises()
+    expect(shownPage(wrapper)).toBe('34')
+  })
+
+  it('編輯圖示旁的筆數:有待確認才顯示', async () => {
+    const clean = await mountLinked()
+    expect(clean.wrapper.find('[data-testid="page-pending"]').exists()).toBe(false)
+    const dirty = await mountLinked(
+      linked({
+        marks: [1, 2, 3].map((id) => mark({ id, start_ms: 4000, check_reason: 'corrected' })),
+      }),
+    )
+    expect(dirty.wrapper.get('[data-testid="page-pending"]').text()).toBe('3')
+    expect(dirty.wrapper.get('[data-testid="page-edit-btn"]').attributes('aria-label')).toBe(
+      '編輯頁次',
+    )
+  })
+})
+
+describe('PlayerView 修正畫面與連結', () => {
+  it('編輯 → ?edit=pages,音訊元素不換;完成 → 回播放,位置不變、講義跟隨', async () => {
+    const { wrapper, router } = await mountLinked()
+    await playTo(wrapper, 5)
+    const audio = wrapper.get('[data-testid="audio"]').element
+    await wrapper.get('[data-testid="pane-next"]').trigger('click')
+    await wrapper.get('[data-testid="page-edit-btn"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query.edit).toBe('pages')
+    expect(wrapper.find('[data-testid="page-link-editor"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="transcript"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="pane-next"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="audio"]').element).toBe(audio)
+    await playTo(wrapper, 13)
+    scrollIntoView.mockClear()
+    await wrapper.get('[data-testid="editor-done"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query.edit).toBeUndefined()
+    expect(media.currentTime).toBe(13)
+    expect(shownPage(wrapper)).toBe('34')
+    // 字幕清單重新掛上後捲回目前句
+    expect(scrollIntoView).toHaveBeenCalled()
+  })
+
+  it('沒有連結時 ?edit=pages 被拿掉', async () => {
+    const { wrapper, router } = await mountView({ url: '/items/1/play?edit=pages' })
+    await flushPromises()
+    expect(router.currentRoute.value.query.edit).toBeUndefined()
+    expect(wrapper.find('[data-testid="page-link-editor"]').exists()).toBe(false)
+  })
+
+  it('解除最後一份 → 回到單欄播放畫面', async () => {
+    pl.unlinkDocument.mockResolvedValue(noLinks)
+    const { wrapper, router } = await mountLinked(linked(), '/items/1/play?edit=pages')
+    await wrapper.get('[data-testid="unlink-7"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-ok"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query.edit).toBeUndefined()
+    expect(wrapper.get('.player').classes()).not.toContain('linked')
+    expect(wrapper.find('[data-testid="page-pane"]').exists()).toBe(false)
+  })
+
+  it('連結講義:清單 → 連結 → 直接進修正畫面', async () => {
+    m.listItems.mockResolvedValue([])
+    const { wrapper, router } = await mountView()
+    m.listItems.mockResolvedValue([item({ id: 7, kind: 'document', doc_type: 'pdf', title: '講義甲' })])
+    pl.linkDocuments.mockResolvedValue(linked())
+    await wrapper.get('[data-testid="title-menu"]').trigger('click')
+    await wrapper.get('[data-testid="link-docs-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="picker-7"]').setValue(true)
+    await wrapper.get('[data-testid="picker-ok"]').trigger('click')
+    await flushPromises()
+    expect(pl.linkDocuments).toHaveBeenCalledWith(1, [7])
+    expect(wrapper.find('[data-testid="picker-ok"]').exists()).toBe(false)
+    expect(router.currentRoute.value.query.edit).toBe('pages')
+    expect(wrapper.find('[data-testid="page-link-editor"]').exists()).toBe(true)
+  })
+
+  it('連結失敗:原因留在清單裡,不進修正畫面', async () => {
+    const { wrapper, router } = await mountView()
+    m.listItems.mockResolvedValue([item({ id: 7, kind: 'document', doc_type: 'pdf' })])
+    pl.linkDocuments.mockRejectedValue(new Error('PDF 無法讀取'))
+    await wrapper.get('[data-testid="title-menu"]').trigger('click')
+    await wrapper.get('[data-testid="link-docs-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="picker-7"]').setValue(true)
+    await wrapper.get('[data-testid="picker-ok"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="picker-error"]').text()).toBe('PDF 無法讀取')
+    expect(router.currentRoute.value.query.edit).toBeUndefined()
+  })
+})
+
+// 假的 matchMedia:決定是不是 760px 以下
+function stubViewport(narrow: boolean): void {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: narrow && query === '(max-width: 760px)',
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  }))
+}
+
+describe('PlayerView DOM 順序 = 視覺順序', () => {
+  const order = (w: View) =>
+    w
+      .findAll('[data-testid="page-pane"], [data-testid="transcript"]')
+      .map((e) => e.attributes('data-testid'))
+
+  it('760px 以下講義在上:DOM 也在字幕之前,只有一份', async () => {
+    stubViewport(true)
+    const { wrapper } = await mountLinked()
+    expect(order(wrapper)).toEqual(['page-pane', 'transcript'])
+    await wrapper.get('[data-testid="pane-next"]').trigger('click')
+    expect(shownPage(wrapper)).toBe('0')
+  })
+
+  it('寬畫面字幕在左:DOM 在講義之前', async () => {
+    stubViewport(false)
+    const { wrapper } = await mountLinked()
+    expect(order(wrapper)).toEqual(['transcript', 'page-pane'])
+  })
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((r) => (resolve = r))
+  return { promise, resolve }
+}
+
+describe('PlayerView 等回應期間離開或換錄音', () => {
+  const pdfList = () => [item({ id: 7, kind: 'document', doc_type: 'pdf', title: '講義甲' })]
+
+  // 開始一次連結,回應由呼叫端決定何時到
+  async function startLink(from: 'menu' | 'editor') {
+    const pending = deferred<PageLinksRead>()
+    pl.linkDocuments.mockReturnValue(pending.promise)
+    const view = from === 'menu' ? await mountView() : await mountLinked(linked(), '/items/1/play?edit=pages')
+    m.listItems.mockResolvedValue(pdfList().map((i) => ({ ...i, id: 9 })))
+    if (from === 'menu') {
+      await view.wrapper.get('[data-testid="title-menu"]').trigger('click')
+      await view.wrapper.get('[data-testid="link-docs-btn"]').trigger('click')
+    } else {
+      await view.wrapper.get('[data-testid="add-documents"]').trigger('click')
+    }
+    await flushPromises()
+    await view.wrapper.get('[data-testid="picker-9"]').setValue(true)
+    await view.wrapper.get('[data-testid="picker-ok"]').trigger('click')
+    await flushPromises()
+    expect(pl.linkDocuments).toHaveBeenCalled()
+    return { ...view, pending }
+  }
+
+  it.each(['menu', 'editor'] as const)('連結中離開頁面(%s):目前頁不被加上 ?edit=pages', async (from) => {
+    const { router, pending } = await startLink(from)
+    await router.push('/ask')
+    await leave()
+    pending.resolve(linked())
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/ask')
+  })
+
+  it('連結中換到另一筆錄音:不打開那一筆的修正畫面,清單關掉', async () => {
+    const { wrapper, router, pending } = await startLink('menu')
+    await router.push('/items/2/play')
+    pending.resolve(linked())
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/items/2/play')
+    expect(wrapper.find('[data-testid="picker-ok"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="page-pane"]').exists()).toBe(false)
+  })
+
+  const writes = [
+    ['解除', async (w: View) => {
+      await w.get('[data-testid="unlink-7"]').trigger('click')
+      await w.get('[data-testid="confirm-ok"]').trigger('click')
+    }, () => pl.unlinkDocument],
+    ['儲存頁次', async (w: View) => {
+      const input = w.get('[data-testid="mark-1-page"]')
+      await input.trigger('focus')
+      ;(input.element as HTMLInputElement).value = '40'
+      await input.trigger('input')
+      await input.trigger('blur')
+    }, () => pl.patchMark],
+  ] as const
+
+  async function startWrite(start: (w: View) => Promise<void>, method: () => typeof pl.patchMark | typeof pl.unlinkDocument) {
+    const pending = deferred<PageLinksRead>()
+    ;(method() as typeof pl.patchMark).mockReturnValue(pending.promise)
+    const view = await mountLinked(linked(), '/items/1/play?edit=pages')
+    await start(view.wrapper)
+    await flushPromises()
+    expect(method()).toHaveBeenCalled()
+    return { ...view, pending }
+  }
+
+  it.each(writes)('%s中離開頁面:路由不動', async (_name, start, method) => {
+    const { router, pending } = await startWrite(start, method)
+    await router.push('/ask')
+    await leave()
+    pending.resolve(linked())
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/ask')
+  })
+
+  it.each(writes)('%s中換到另一筆錄音:舊回應不套到畫面', async (_name, start, method) => {
+    const { wrapper, router, pending } = await startWrite(start, method)
+    await router.push('/items/2/play?edit=pages')
+    pending.resolve(linked())
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/items/2/play?edit=pages')
+    expect(wrapper.find('[data-testid="page-link-editor"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="page-pane"]').exists()).toBe(false)
+  })
+
+  async function startOffset() {
+    const pending = deferred<void>()
+    pl.setPageOffset.mockReturnValue(pending.promise)
+    const view = await mountLinked(linked(), '/items/1/play?edit=pages')
+    const input = view.wrapper.get('[data-testid="offset-7"]')
+    await input.trigger('focus')
+    ;(input.element as HTMLInputElement).value = '5'
+    await input.trigger('input')
+    await input.trigger('blur')
+    await flushPromises()
+    expect(pl.setPageOffset).toHaveBeenCalled()
+    return { ...view, pending }
+  }
+
+  it('儲存位移中離開頁面:路由不動', async () => {
+    const { router, pending } = await startOffset()
+    await router.push('/ask')
+    await leave()
+    pending.resolve()
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/ask')
+  })
+
+  it('儲存位移中換到另一筆錄音:舊回應不套到畫面', async () => {
+    const { wrapper, router, pending } = await startOffset()
+    await router.push('/items/2/play?edit=pages')
+    pending.resolve()
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/items/2/play?edit=pages')
+    expect(wrapper.find('[data-testid="page-link-editor"]').exists()).toBe(false)
+  })
+
+  it('刪除中離開頁面:不把使用者拉回清單', async () => {
+    const pending = deferred<void>()
+    m.deleteItem.mockReturnValue(pending.promise)
+    const { wrapper, router } = await mountView()
+    await wrapper.get('[data-testid="title-menu"]').trigger('click')
+    await wrapper.get('[data-testid="delete-btn"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-ok"]').trigger('click')
+    await router.push('/ask')
+    await leave()
+    pending.resolve()
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/ask')
+  })
+
+  it('讀取項目中離開頁面:文件不再轉到檢視頁', async () => {
+    const pending = deferred<Item>()
+    const { router } = await mountView()
+    await leave()
+    m.getItem.mockReturnValue(pending.promise)
+    onPage.value = true
+    await flushPromises()
+    await router.push('/ask')
+    await leave()
+    pending.resolve(item({ kind: 'document' }))
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/ask')
+  })
+})
+
+describe('PlayerView 後端清掉待確認', () => {
+  it('改頁碼後該列「待確認」與標題列筆數消失', async () => {
+    pl.patchMark.mockResolvedValue(
+      linked({ marks: [mark({ start_ms: 4000, pdf_page: 34, printed_page: 32, page_chosen: true })] }),
+    )
+    const { wrapper } = await mountLinked(
+      linked({ marks: [mark({ start_ms: 4000, check_reason: 'corrected' })] }),
+      '/items/1/play?edit=pages',
+    )
+    expect(wrapper.find('[data-testid="mark-1-pending"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="page-pending"]').text()).toBe('1')
+    const input = wrapper.get('[data-testid="mark-1-page"]')
+    await input.trigger('focus')
+    ;(input.element as HTMLInputElement).value = '32'
+    await input.trigger('input')
+    await input.trigger('blur')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="mark-1-pending"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="page-pending"]').exists()).toBe(false)
   })
 })
