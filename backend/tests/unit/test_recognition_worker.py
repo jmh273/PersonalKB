@@ -694,3 +694,91 @@ async def test_the_probe_decision_sees_the_low_confidence_boxes_too(
     ]
     await _run(stored.item_id)
     assert fake.calls == [(1, 0), (1, 90), (1, 270)]
+
+
+async def _stopped_by_start_failures(kb_dir: Path, fake: FakeOcr) -> int:
+    stored = await add_pdf(kb_dir, fake_pdf(2))
+    fake.always = {1: "start_failed"}
+    await _run(stored.item_id)
+    assert worker.stop_reason(stored.item_id) == worker.STOP_START_FAILED
+    return stored.item_id
+
+
+@pytest.mark.parametrize("code", ["not_installed", "incompatible", "broken", "maintenance"])
+async def test_a_component_replaced_after_it_could_not_start_is_used_without_a_retry(
+    kb_dir: Path, fake: FakeOcr, kicks: list[list[int]], naps: list[float], code: str
+) -> None:
+    item_id = await _stopped_by_start_failures(kb_dir, fake)
+    fake.uninstall(code)
+    fake.always = {}
+    seen = len(naps)
+    await _until(lambda: len(naps) >= seen + 2)
+    # 維護中是暫時的;其他狀況顯示當時的原因,不再是「無法啟動」
+    expected = worker.STOP_START_FAILED if code == "maintenance" else None
+    assert worker.stop_reason(item_id) == expected
+    assert active.snapshot() == set() and len(kicks) == 1
+    fake.install()
+    async with asyncio.timeout(10):
+        while await _statuses(item_id) != ["done", "done"]:
+            await asyncio.sleep(0.005)
+    await asyncio.wait_for(worker.wait_idle(), 30)
+    assert worker.stop_reason(item_id) is None and active.snapshot() == set()
+
+
+async def test_an_unchanged_component_that_could_not_start_is_not_retried_by_itself(
+    kb_dir: Path, fake: FakeOcr, kicks: list[list[int]], naps: list[float]
+) -> None:
+    item_id = await _stopped_by_start_failures(kb_dir, fake)
+    calls = list(fake.calls)
+    fake.always = {}  # 就算這時會成功,沒換過元件就不自己試
+    await _until(lambda: len(naps) >= 5)
+    assert set(naps) == {worker.POLL_S}
+    assert fake.calls == calls and await _statuses(item_id) == ["pending", "pending"]
+    assert worker.stop_reason(item_id) == worker.STOP_START_FAILED
+    assert active.snapshot() == set() and kicks == [[item_id]]
+
+
+@pytest.mark.parametrize("render_fails", [False, True])
+async def test_a_crash_mark_that_could_not_be_removed_is_removed_before_the_next_step(
+    kb_dir: Path, fake: FakeOcr, kicks: list[list[int]], naps: list[float],
+    monkeypatch: pytest.MonkeyPatch, render_fails: bool,
+) -> None:
+    stored = await add_pdf(kb_dir, fake_pdf(2))
+    if render_fails:
+        real_render = worker._render
+
+        async def render(job: worker._Job, data: bytes) -> object:
+            if job.pdf_page == 1:
+                raise pdf_render.RenderError
+            return await real_render(job, data)
+
+        monkeypatch.setattr(worker, "_render", render)
+
+    def fail_once(name: str) -> None:
+        real = getattr(worker, name)
+        left = [None]
+
+        async def flaky(*args: object, **kwargs: object) -> object:
+            if left:
+                left.pop()
+                raise RuntimeError("database is locked")
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(worker, name, flaky)
+
+    # 一般頁:拿掉標記失敗,接著標意外失敗也寫不進去;壞頁:寫失敗兩次都寫不進去
+    fail_once("_write")
+    if render_fails:
+        real_fail = worker._fail_unexpected
+
+        async def fail_unexpected(job: worker._Job) -> None:
+            fail_once("_write")
+            monkeypatch.setattr(worker, "_fail_unexpected", real_fail)
+            await real_fail(job)
+
+        monkeypatch.setattr(worker, "_fail_unexpected", fail_unexpected)
+    else:
+        fail_once("_unmark")
+    await _run(stored.item_id)
+    assert await _statuses(stored.item_id) == (["failed", "done"] if render_fails else ["done", "done"])
+    assert active.snapshot() == set()

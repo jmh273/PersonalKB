@@ -138,7 +138,7 @@ def assemble(layer: list[PdfPage], stored: dict[int, str]) -> ExtractedDoc   # �
 
 排程:行程內一個 supervisor task,形態同 `index/jobs.py`,有 `reset()`、`wait_idle()`。待辦由資料庫推得(`status` 為 `pending`),記憶體只保存項目順序與優先的單頁。取頁順序:優先單頁 → 目前這份的下一頁 → 下一份。一次只處理一頁(D14)。
 
-收尾(算位移、離開佇列、觸發索引)中間會讓出,期間可能有同一份或另一份的新工作排入,兩者都不可遺失:離開佇列前重查該份有沒有 `pending`,有就留著繼續;工作結束前重查佇列與優先單頁。停下的項目(檔案被更換、找不到檔案、元件無法啟動)不進使用中集合,否則會一直被索引跳過。
+收尾(算位移、離開佇列、觸發索引)中間會讓出,期間可能有同一份或另一份的新工作排入,兩者都不可遺失:離開佇列前重查該份有沒有 `pending`,有就留著繼續;工作結束前重查佇列與優先單頁。停下的項目(檔案被更換、找不到檔案、元件無法啟動)不進使用中集合,否則會一直被索引跳過。因元件無法啟動而停下時排程工作不結束,只每 5 秒看一次 `availability()`。
 
 一頁的流程:
 
@@ -160,7 +160,7 @@ def assemble(layer: list[PdfPage], stored: dict[int, str]) -> ExtractedDoc   # �
 | `unsupported` | 停下,不輪詢 |
 | `maintenance` | 該頁放回,1 秒後再試,不離開使用中集合 |
 | `bad_image`、`timeout`、`crashed`、`bad_reply`、`internal` | 同一頁共試 2 次,之後 `failed`,繼續下一頁 |
-| `start_failed` | 連續 2 次 → 全部停下,「辨識元件無法啟動」;頁維持 `pending`;使用者重試或下次啟動才再試 |
+| `start_failed` | 連續 2 次 → 全部停下,「辨識元件無法啟動」;頁維持 `pending`;使用者重試、下次啟動,或看到元件變成不可用後又可用(移除重裝、手動換掉)才再試;元件不可用期間顯示當時的原因 |
 
 - 用輪詢而不是安裝完成的通知:手動解壓沒有事件可通知,一條路涵蓋兩種安裝;代價是每 5 秒讀一次小檔,且只在有等待中的頁時。
 - 啟動與結束:`app/main.py` 加 lifespan。lifespan 只在 `serve()` 取得監聽埠後執行(ocr-component D16),`rendering` 回復不會被第二份程式觸發。啟動時把有 `pending` 的項目放回佇列;結束時停止排程並呼叫 `ocr.service.shutdown()`,否則預設執行緒池會等當下那一頁才讓程式結束。測試的 `ASGITransport` 不跑 lifespan,背景工作不會自己啟動。

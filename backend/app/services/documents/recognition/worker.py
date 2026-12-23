@@ -76,6 +76,7 @@ _attempts: dict[tuple[int, int], int] = {}
 _files: dict[int, tuple[str, bytes]] = {}
 _start_failures = 0
 _start_failed = False
+_seen_gone = False  # 因無法啟動而停下後,看過元件不可用(換過了)
 _task: "asyncio.Task[None] | None" = None
 _parked = False  # 在等元件
 _current: int | None = None
@@ -85,7 +86,7 @@ _signal = 0  # 每次 `enqueue` 加一:在它之前查到的結果不可再拿�
 
 def reset() -> None:
     """測試用:清掉行程內狀態(模擬重新啟動;上一個事件迴圈的工作隨之消失)。"""
-    global _task, _parked, _current, _marked, _start_failures, _start_failed
+    global _task, _parked, _current, _marked, _start_failures, _start_failed, _seen_gone
     _queue.clear()
     _priority.clear()
     _stopped.clear()
@@ -96,7 +97,7 @@ def reset() -> None:
     _parked = False
     _current = _marked = None
     _start_failures = 0
-    _start_failed = False
+    _start_failed = _seen_gone = False
 
 
 def current_item() -> int | None:
@@ -105,8 +106,19 @@ def current_item() -> int | None:
 
 def stop_reason(item_id: int) -> str | None:
     if _start_failed:
-        return STOP_START_FAILED
+        found = _watch()
+        if found.available or found.code == "maintenance":
+            return STOP_START_FAILED
     return _stopped.get(item_id)
+
+
+def _watch() -> ocr.Availability:
+    """停下期間看元件:任何人看到它不可用都記下來,之後變回可用就自動接著做。"""
+    global _seen_gone
+    found = ocr.availability()
+    if not found.available:
+        _seen_gone = True
+    return found
 
 
 def enqueue(item_id: int, *, priority_page: int | None = None) -> None:
@@ -138,7 +150,10 @@ def forget(item_id: int) -> None:
 
 def retry(item_id: int) -> None:
     """使用者要求再試:解除停下的狀態,重新排進去。"""
-    global _start_failed, _start_failures
+    global _start_failed, _start_failures, _task
+    if _start_failed and _task is not None:
+        _task.cancel()  # 停下時它只在睡覺:換一個新的,不必等下一次輪詢
+        _task = None
     _start_failed = False
     _start_failures = 0
     _stopped.pop(item_id, None)
@@ -228,7 +243,7 @@ async def stop() -> None:
 
 
 async def _run() -> None:
-    while not _start_failed:
+    while True:
         try:
             if not await _step():
                 return
@@ -241,7 +256,13 @@ async def _run() -> None:
 
 async def _step() -> bool:
     """做一步(一頁,或等一段時間);回傳 False = 沒有事可做,工作結束。"""
-    global _parked, _start_failed
+    global _parked, _marked, _start_failed, _seen_gone
+    if _start_failed:
+        await _await_replacement()
+        return True
+    if _marked is not None:  # 上一步沒能拿掉當機標記(寫入丟例外):此刻沒有在算繪,補做
+        await _unmark(*_marked)
+        _marked = None
     chosen = await _next_job()
     if chosen is None:
         return False
@@ -262,9 +283,19 @@ async def _step() -> bool:
             active.add(item_id)
     await _handle(*chosen)
     if _start_failures >= MAX_START_FAILURES:
-        _start_failed = True
+        _start_failed, _seen_gone = True, False
         _suspend()
     return True
+
+
+async def _await_replacement() -> None:
+    """停下期間工作不結束,只看元件;換過(不可用之後又可用)才解除。"""
+    global _parked, _start_failed, _start_failures
+    _parked = True
+    if _watch().available and _seen_gone:
+        _start_failed, _start_failures = False, 0
+    else:
+        await sleep(POLL_S)
 
 
 async def _handle(item_id: int, pdf_page: int) -> None:
@@ -487,8 +518,8 @@ async def _process(job: _Job) -> None:
     try:
         upright_image, body_image = await _render(job, data)
     except pdf_render.RenderError:
-        _marked = None
         await _write(job, status="failed", error_code=ERROR_RENDER, error_message=FAILURE_REASONS[ERROR_RENDER])
+        _marked = None  # 寫入成功才算拿掉
         return
     await _unmark(job.item_id, job.pdf_page)
     _marked = None

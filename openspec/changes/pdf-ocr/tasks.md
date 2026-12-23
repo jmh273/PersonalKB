@@ -56,6 +56,7 @@
   - 附註:test_recognition_worker.py 32 passed(假 OCR:tests/fakes/fake_ocr.py)。D16 紅:條件拿掉 revision → 「重設後重做」紅;拿掉 edited → 「只設 edited」紅;拿掉 file_sha256 → 「舊檔結果」紅;試轉前先過濾框、頁碼改從正文方向抽、忽略手動角度、rendering 回復成 pending、resume 重設全部頁、多踢一次索引、選向固定 90、事件迴圈上 sleep 2 秒(第一版測試沒紅,改為量整段辨識期間的最長停頓後才紅)→ 各自有測試轉紅;皆以備份內容還原。
   - 更正:上一則「試轉前先過濾框 → 有測試轉紅」不成立(只有純函式 `test_page_rotation.py` 守得到;在 worker 呼叫處注入時原有 45 條全綠)。補 worker 層案例(16 框 7 直加 23 個低信心直框),同一注入 → 紅。
   - 補正:修排程喚醒遺失(`_signal`)、停下的項目再排入後進使用中集合、排程查詢丟例外使工作結束、停下前與標意外失敗前不核對工作是否過期;各案例改前紅(`test_recognition_worker.py`,46 passed)。
+  - 補正:元件無法啟動而停下後,換過元件(不可用後又可用)自動接著做,沒換過不重試;當機標記沒拿掉時下一步先補做(以上改前紅;拿掉「曾經不可用」條件注入後紅)。短於 5 秒的維護或重裝可能沒被看到,仍要按重試(`test_recognition_worker.py`,53 passed)。
 - [x] 3.7 `recognition/service.py`、`routers/recognition.py`、頁面圖端點(D6、D7、D8)。(L3:`test_recognition_api.py`:每個端點與錯誤碼(含 `update-preview`)、`v` 相符與不符的快取標頭、儲存相同文字不觸發索引;後端全套、mypy、ruff)
   - 附註:recognition/service.py、routers/recognition.py,test_recognition_api.py 19 passed。D16 紅:相同文字照寫、快取標頭不看 v、不問就覆蓋修正、轉向重辨識修正頁、讀取時建立計畫,各有測試轉紅。全套同 3.1。
   - 補正:待辨識或失敗、沒修正過的頁儲存空白 = 確認沒有文字;極大頁碼回 404;單獨的代理字元去掉(以上改前紅)。頁面圖無法算繪回 409 的案例,注入後紅。修正畫面在該情況「儲存」可按(`PageEditor.test.ts` 改前紅)。
