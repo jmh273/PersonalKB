@@ -34,3 +34,8 @@ backend/_version.txt
 backend/static/
 build/
 deploy/nas/compose.env
+
+# OCR 元件:建置產物(ocr-component/build、dist 由上面的 build/、dist 涵蓋)與開發模式下安裝的元件資料夾
+backend/ocr/
+backend/ocr-work/
+backend/ocr-old/

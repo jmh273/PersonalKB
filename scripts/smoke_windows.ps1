@@ -6,13 +6,16 @@
   ASCII-only on purpose: Windows PowerShell 5.1 reads a script without a BOM using the system ANSI code
   page, so any non-ASCII byte here can break parsing. The explanation lives in the windows-release skill.
 
-  Stage Version: run "<exe> --self-test" first (numpy float16 round trip, DPAPI round trip, Gemini SDK import,
+  Stage Version: first look at the bundle on disk: the main app must not contain the optional OCR component
+                 (no onnxruntime, cv2 or rapidocr in "_internal", no "ocr" folder next to the exe; exit 16).
+                 Then run "<exe> --self-test" (numpy float16 round trip, DPAPI round trip, Gemini SDK import,
                  PDF text extraction with pdfminer from a built-in Chinese PDF that needs the CMap data files, python-docx write-and-read-back which proves lxml
                  and the default.docx template; it needs no network and touches no data), then "<exe> --health-check" and compare its output
                  with "<slug> <ExpectedVersion>". Native libraries that fail to load only in a frozen bundle are
                  invisible to source mode and unit tests, so this runs on the built executable.
   Stage Server : start the exe on a random free port with a throw-away data directory, wait for the health
-                 endpoint, compare its version, then CREATE a category and READ IT BACK (by id and in the
+                 endpoint, compare its version, check that GET /components/ reports the component as
+                 not_installed (exit 15), then CREATE a category and READ IT BACK (by id and in the
                  list), and check that its folder exists under "<data dir>\KnowledgeBase".
                  The health endpoint swallows database errors and still says "ok", so only the
                  create-and-read-back step can catch a bundle whose migrations never ran. The folder check
@@ -37,6 +40,12 @@
                  prove: GET /conversations/ answers 200 with an array and GET /conversations/999999 answers 404 (both
                  are 500 when migration 0004 did not run); POST /speech/transcribe with a 44-byte WAV header answers
                  409 (no key, so no outgoing call), and with text/plain answers 415 (route present, raw body read).
+                 Last, it writes a garbage "ocr\component.json" into the data directory: the component must be
+                 reported as broken (exit 15) and importing a text document must still work.
+  Stage Component: (not part of All; needs a filled component pin and the network) start the exe with a
+                 throw-away data directory, PUT /components/ocr, wait until it is installed (the real download,
+                 hash check, unpack and self test of the pinned release), then DELETE it and check that the
+                 folder is gone.
   Stage All    : Version, then Server (default).
 
   Exit codes (the message always starts with a tag that names the failing part):
@@ -48,6 +57,8 @@
     13  [SMOKE-DATA]     creating a category, reading it back, its folder, the settings write-and-read-back, the
                         document, concept graph or PDF scan/import/read-back, or the conversation and speech route checks failed
     14  [SMOKE-SELFTEST] --self-test exited with a non-zero code or did not print "self-test ok"
+    15  [SMOKE-COMPONENT] the component state is not what it should be, or download/install/remove failed
+    16  [SMOKE-CONTENTS] the main bundle contains the optional component or its packages
     20  [SMOKE-ERROR]    unexpected error in this script
 
 .PARAMETER ExePath
@@ -55,16 +66,19 @@
 .PARAMETER ExpectedVersion
   The version that must be reported (without the leading v).
 .PARAMETER Stage
-  All (default), Version or Server.
+  All (default), Version, Server or Component.
 .PARAMETER StartupTimeoutSeconds
   How long the server may take to become healthy.
+.PARAMETER ComponentTimeoutSeconds
+  How long the component download and installation may take (stage Component).
 #>
 [CmdletBinding()]
 param(
     [string]$ExePath = "",
     [string]$ExpectedVersion = "",
-    [ValidateSet("All", "Version", "Server")][string]$Stage = "All",
-    [int]$StartupTimeoutSeconds = 30
+    [ValidateSet("All", "Version", "Server", "Component")][string]$Stage = "All",
+    [int]$StartupTimeoutSeconds = 30,
+    [int]$ComponentTimeoutSeconds = 600
 )
 
 $ErrorActionPreference = "Stop"
@@ -141,6 +155,24 @@ function Set-ProcessEnv([string]$Name, [string]$Value) {
     [Environment]::SetEnvironmentVariable($Name, $Value, "Process")
 }
 
+function Test-PackagedContents([string]$Exe) {
+    # The component is a separate download; the main bundle must stay without it and its packages.
+    $bundleDir = Split-Path -Parent $Exe
+    $internal = Join-Path $bundleDir "_internal"
+    # Anchor first: a scan of a folder that is not the bundle's _internal would find nothing and pass.
+    if (-not (Test-Path -LiteralPath (Join-Path $internal "_version.txt") -PathType Leaf)) {
+        throw (New-SmokeError 16 "[SMOKE-CONTENTS] _internal\_version.txt not found next to the exe: cannot check the bundle contents")
+    }
+    $found = @(Get-ChildItem -LiteralPath $internal -Force | Where-Object {
+        $_.Name -like "onnxruntime*" -or $_.Name -like "cv2*" -or $_.Name -like "rapidocr*"
+    } | ForEach-Object { "_internal\" + $_.Name })
+    if (Test-Path -LiteralPath (Join-Path $bundleDir "ocr")) { $found += "ocr" }
+    if ($found.Count -gt 0) {
+        throw (New-SmokeError 16 ("[SMOKE-CONTENTS] the main bundle contains the optional component: " + ($found -join ", ")))
+    }
+    Write-Host "[SMOKE-CONTENTS] ok: no component or component packages in the main bundle"
+}
+
 function Test-PackagedVersion([string]$Exe, [string]$Version) {
     # The self-test goes first (decided 2026-12-10): the app imports numpy at the top level, so a bundle without
     # numpy would otherwise fail --health-check (exit 10) before the self-test could name the real cause (14).
@@ -168,7 +200,9 @@ function Test-PackagedVersion([string]$Exe, [string]$Version) {
     Write-Host "[SMOKE-VERSION] ok: $actual"
 }
 
-function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSeconds) {
+function Start-SmokeServer([string]$Exe, [string]$Version, [int]$TimeoutSeconds) {
+    # Start the exe with a throw-away data directory and wait until it is healthy. Returns the state that
+    # Stop-SmokeServer needs; cleans up by itself when it fails.
     $bundleDir = Split-Path -Parent (Resolve-Path -LiteralPath $Exe).Path
     $dataDir = Join-Path ([System.IO.Path]::GetTempPath()) ("smoke-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
@@ -178,7 +212,7 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
     $names = @(($EnvPrefix + "PORT"), ($EnvPrefix + "DATA_DIR"), ($EnvPrefix + "NO_BROWSER"), ($EnvPrefix + "MODE"), ($EnvPrefix + "HOST"), ($EnvPrefix + "KB_DIR"))
     $saved = @{}
     foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
-    $process = $null
+    $server = @{ DataDir = $dataDir; Names = $names; Saved = $saved; Process = $null; Base = ""; LogErr = $logErr }
     try {
         # The runner has no user at the console: no browser, and a throw-away data directory so
         # nothing is written next to the exe and repeated runs never see each other's data.
@@ -191,6 +225,8 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
         $base = "http://127.0.0.1:" + $port
         $process = Start-Process -FilePath $Exe -WorkingDirectory $bundleDir -PassThru -NoNewWindow `
             -RedirectStandardOutput $logOut -RedirectStandardError $logErr
+        $server.Process = $process
+        $server.Base = $base
 
         $timer = [System.Diagnostics.Stopwatch]::StartNew()
         $healthy = $null
@@ -214,6 +250,114 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
             throw (New-SmokeError 11 ("[SMOKE-VERSION] health endpoint reports '" + $healthy.version + "', expected '" + $Version + "'"))
         }
         Write-Host "[SMOKE-START] ok: healthy on port $port, version $($healthy.version)"
+        return $server
+    } catch {
+        Stop-SmokeServer $server
+        throw
+    }
+}
+
+function Stop-SmokeServer($Server) {
+    $process = $Server.Process
+    if ($null -ne $process -and -not $process.HasExited) {
+        Stop-Process -Id $process.Id -Force
+        $process.WaitForExit()
+    }
+    foreach ($n in $Server.Names) { Set-ProcessEnv $n $Server.Saved[$n] }
+    # A component started by the server exits on its own when the server is gone; retry for a moment.
+    for ($i = 0; $i -lt 10; $i++) {
+        try { Remove-Item -LiteralPath $Server.DataDir -Recurse -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 }
+    }
+}
+
+function Get-SmokeComponent([string]$Base) {
+    # The "ocr" row of GET /components/.
+    try {
+        $response = Invoke-SmokeHttp ($Base + $ApiBase + "/components/") "Get" $null $null
+    } catch {
+        throw (New-SmokeError 15 ("[SMOKE-COMPONENT] GET /components/ failed: " + $_.Exception.Message))
+    }
+    if ($response.Status -ne 200) {
+        throw (New-SmokeError 15 ("[SMOKE-COMPONENT] GET /components/ answered " + $response.Status + " (is the components route in this bundle?). Body: " + $response.Body))
+    }
+    # Windows PowerShell 5.1 hands a JSON array back as ONE object; the second pipeline unrolls it.
+    $parsed = $response.Body | ConvertFrom-Json
+    $row = @($parsed | ForEach-Object { $_ } | Where-Object { $_.id -eq "ocr" })
+    if ($row.Count -ne 1) {
+        throw (New-SmokeError 15 ("[SMOKE-COMPONENT] GET /components/ has no 'ocr' entry. Body: " + $response.Body))
+    }
+    return $row[0]
+}
+
+function Assert-SmokeComponentState([string]$Base, [string]$Expected) {
+    $component = Get-SmokeComponent $Base
+    if ($component.state -ne $Expected) {
+        throw (New-SmokeError 15 ("[SMOKE-COMPONENT] component state is '" + $component.state + "', expected '" + $Expected + "'"))
+    }
+    Write-Host ("[SMOKE-COMPONENT] ok: component state is " + $Expected)
+}
+
+function Test-PackagedComponent([string]$Exe, [string]$Version, [int]$TimeoutSeconds, [int]$InstallTimeoutSeconds) {
+    $server = Start-SmokeServer $Exe $Version $TimeoutSeconds
+    try {
+        $base = $server.Base
+        $folder = Join-Path $server.DataDir "ocr"
+        Assert-SmokeComponentState $base "not_installed"
+
+        try {
+            $started = Invoke-SmokeHttp ($base + $ApiBase + "/components/ocr") "Put" $null $null
+        } catch {
+            throw (New-SmokeError 15 ("[SMOKE-COMPONENT] PUT /components/ocr failed: " + $_.Exception.Message))
+        }
+        if ($started.Status -ne 202) {
+            throw (New-SmokeError 15 ("[SMOKE-COMPONENT] PUT /components/ocr answered " + $started.Status + " (expected 202). Body: " + $started.Body))
+        }
+
+        $timer = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            $component = Get-SmokeComponent $base
+            if ($null -eq $component.job) { break }
+            if ($timer.Elapsed.TotalSeconds -ge $InstallTimeoutSeconds) {
+                throw (New-SmokeError 15 ("[SMOKE-COMPONENT] not installed within $InstallTimeoutSeconds seconds (phase " + $component.job.phase + ", " + $component.job.done_bytes + " of " + $component.job.total_bytes + " bytes)"))
+            }
+            Start-Sleep -Seconds 1
+        }
+        if ($component.error -or $component.state -ne "installed" -or $null -eq $component.installed_version) {
+            throw (New-SmokeError 15 ("[SMOKE-COMPONENT] installation failed: state '" + $component.state + "', error: " + $component.error + " stderr: " + (Get-Content -LiteralPath $server.LogErr -Raw -ErrorAction SilentlyContinue)))
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $folder "pkb-ocr.exe") -PathType Leaf)) {
+            throw (New-SmokeError 15 ("[SMOKE-COMPONENT] state is installed but pkb-ocr.exe is not in " + $folder))
+        }
+        Write-Host ("[SMOKE-COMPONENT] ok: downloaded, verified, self-tested and installed version " + $component.installed_version)
+
+        try {
+            $removed = Invoke-SmokeHttp ($base + $ApiBase + "/components/ocr") "Delete" $null $null
+        } catch {
+            throw (New-SmokeError 15 ("[SMOKE-COMPONENT] DELETE /components/ocr failed: " + $_.Exception.Message))
+        }
+        if ($removed.Status -ne 200) {
+            throw (New-SmokeError 15 ("[SMOKE-COMPONENT] DELETE /components/ocr answered " + $removed.Status + " (expected 200). Body: " + $removed.Body))
+        }
+        foreach ($name in @("ocr", "ocr-work", "ocr-old")) {
+            if (Test-Path -LiteralPath (Join-Path $server.DataDir $name)) {
+                throw (New-SmokeError 15 ("[SMOKE-COMPONENT] folder '" + $name + "' is still there after removal"))
+            }
+        }
+        Assert-SmokeComponentState $base "not_installed"
+    }
+    finally {
+        Stop-SmokeServer $server
+    }
+}
+
+function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSeconds) {
+    $server = Start-SmokeServer $Exe $Version $TimeoutSeconds
+    try {
+        $base = $server.Base
+        $dataDir = $server.DataDir
+
+        # A fresh data directory has no component; everything below runs without one.
+        Assert-SmokeComponentState $base "not_installed"
 
         # The health endpoint answers ok even when the database is unusable. Create, then read back.
         # NOTE: the trailing slash of the collection URL must stay: the packaged app mounts the SPA at /,
@@ -416,14 +560,35 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
             throw (New-SmokeError 13 ("[SMOKE-DATA] POST /speech/transcribe (text/plain) answered " + $speechBadType.Status + " (expected 415). Body: " + $speechBadType.Body))
         }
         Write-Host "[SMOKE-DATA] ok: POST /speech/transcribe with text/plain answers 415"
+
+        # A damaged component must only show up as "broken": importing keeps working.
+        New-Item -ItemType Directory -Force -Path (Join-Path $dataDir "ocr") | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path (Join-Path $dataDir "ocr") "component.json"), [System.Text.Encoding]::ASCII.GetBytes("}{ not json"))
+        Assert-SmokeComponentState $base "broken"
+        $brokenDir = Join-Path $dataDir "smoke-brokensrc"
+        New-Item -ItemType Directory -Force -Path $brokenDir | Out-Null
+        $brokenName = "smoke-broken.txt"
+        $brokenPath = Join-Path $brokenDir $brokenName
+        [System.IO.File]::WriteAllBytes($brokenPath, [System.Text.Encoding]::ASCII.GetBytes("gamma line`r`n"))
+        try {
+            $brokenScan = Invoke-RestMethod -Uri ($base + $ApiBase + "/imports/documents/scan") -Method Post -ContentType "application/json" -Body (@{ path = $brokenPath } | ConvertTo-Json -Compress) -TimeoutSec 20
+            $brokenBody = @{ source_dir = $brokenScan.source_dir; names = @($brokenName); category_id = $created.id } | ConvertTo-Json -Compress
+            $brokenImported = @(Invoke-RestMethod -Uri ($base + $ApiBase + "/imports/documents/") -Method Post -ContentType "application/json" -Body $brokenBody -TimeoutSec 30)
+            if ($brokenImported.Count -ne 1 -or $brokenImported[0].error -or $null -eq $brokenImported[0].item_id) {
+                throw ("the import failed: " + ($brokenImported | ConvertTo-Json -Compress))
+            }
+            $brokenRead = Invoke-RestMethod -Uri ($base + $ApiBase + "/items/" + $brokenImported[0].item_id + "/document") -TimeoutSec 20
+        } catch {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] importing a text document with a damaged component failed: " + $_.Exception.Message))
+        }
+        $brokenLines = @($brokenRead.lines)
+        if ($brokenLines.Count -ne 1 -or $brokenLines[0].text -ne "gamma line") {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] the read-back with a damaged component has " + $brokenLines.Count + " lines or a wrong first line"))
+        }
+        Write-Host "[SMOKE-DATA] ok: text document imported and read back with a damaged component"
     }
     finally {
-        if ($null -ne $process -and -not $process.HasExited) {
-            Stop-Process -Id $process.Id -Force
-            $process.WaitForExit()
-        }
-        foreach ($n in $names) { Set-ProcessEnv $n $saved[$n] }
-        try { Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction Stop } catch { }
+        Stop-SmokeServer $server
     }
 }
 
@@ -435,10 +600,15 @@ function Invoke-Smoke {
         throw (New-SmokeError 2 "[SMOKE-USAGE] executable not found: $ExePath")
     }
     $exe = (Resolve-Path -LiteralPath $ExePath).Path
-    # The Version stage only imports the app and prints; it writes nothing. The Server stage gets a
-    # throw-away data directory of its own.
-    if ($Stage -eq "All" -or $Stage -eq "Version") { Test-PackagedVersion $exe $ExpectedVersion }
+    # The Version stage only reads the bundle, imports the app and prints; it writes nothing. The Server and
+    # Component stages each get a throw-away data directory of their own.
+    if ($Stage -eq "All" -or $Stage -eq "Version") {
+        Test-PackagedContents $exe
+        Test-PackagedVersion $exe $ExpectedVersion
+    }
     if ($Stage -eq "All" -or $Stage -eq "Server") { Test-PackagedServer $exe $ExpectedVersion $StartupTimeoutSeconds }
+    # Not part of All: it downloads the published component.
+    if ($Stage -eq "Component") { Test-PackagedComponent $exe $ExpectedVersion $StartupTimeoutSeconds $ComponentTimeoutSeconds }
     return 0
 }
 

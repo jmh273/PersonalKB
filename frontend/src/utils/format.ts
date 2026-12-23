@@ -18,3 +18,8 @@ export function formatDuration(seconds: number): string {
 export function formatMs(ms: number): string {
   return formatDuration(ms / 1000)
 }
+
+// 位元組 → MB(1 MB = 1048576 位元組,四捨五入到整數)。
+export function formatMegabytes(bytes: number): string {
+  return `${Math.round(bytes / 1048576)} MB`
+}

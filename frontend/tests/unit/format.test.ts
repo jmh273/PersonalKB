@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { formatDate, formatDuration, formatMs } from '../../src/utils/format'
+import { formatDate, formatDuration, formatMegabytes, formatMs } from '../../src/utils/format'
 
 describe('formatDate', () => {
   it('只切字串取日期', () => {
@@ -29,5 +29,15 @@ describe('formatMs', () => {
   })
   it('3725000 → 1:02:05', () => {
     expect(formatMs(3725000)).toBe('1:02:05')
+  })
+})
+
+describe('formatMegabytes', () => {
+  it('1 MB = 1048576 位元組,四捨五入到整數', () => {
+    expect(formatMegabytes(110519214)).toBe('105 MB')
+    expect(formatMegabytes(1048576)).toBe('1 MB')
+    expect(formatMegabytes(1572864)).toBe('2 MB')
+    expect(formatMegabytes(1572863)).toBe('1 MB')
+    expect(formatMegabytes(0)).toBe('0 MB')
   })
 })

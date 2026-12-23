@@ -27,6 +27,23 @@ def _load_entrypoint() -> ModuleType:
     return module
 
 
+def _fake_server(
+    entry: ModuleType, monkeypatch: pytest.MonkeyPatch, on_run: Callable[[], object], on_bind: Callable[[], object] = lambda: None
+) -> None:
+    """替換綁定與伺服器:單元測試不碰真的埠(使用者可能正開著程式,`-n` 平行時也會互撞)。"""
+
+    def bind(host: str, port: int) -> list[object]:
+        on_bind()
+        return []
+
+    def run(sockets: list[object], host: str, port: int) -> int:
+        on_run()
+        return 0
+
+    monkeypatch.setattr(entry, "open_listen_sockets", bind)
+    monkeypatch.setattr(entry, "run_server", run)
+
+
 def test_freeze_support_is_the_first_statement_of_the_main_block() -> None:
     tree = ast.parse(ENTRYPOINT.read_text(encoding="utf-8"))
     main_blocks = [
@@ -51,10 +68,10 @@ def test_serve_upgrades_the_database_before_starting_the_server(monkeypatch: pyt
     entry = _load_entrypoint()
     calls: list[str] = []
     monkeypatch.setattr(entry, "upgrade_database_if_present", lambda: calls.append("upgrade"))
-    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: calls.append("run"))
+    _fake_server(entry, monkeypatch, lambda: calls.append("run"), lambda: calls.append("bind"))
     monkeypatch.setattr(entry, "schedule_browser_open", lambda _port: False)
     assert entry.serve() == 0
-    assert calls == ["upgrade", "run"]
+    assert calls == ["bind", "upgrade", "run"]
 
 
 def test_serve_recovers_the_knowledge_base_between_upgrade_and_start(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -70,10 +87,10 @@ def test_serve_recovers_the_knowledge_base_between_upgrade_and_start(monkeypatch
         return []
 
     monkeypatch.setattr(kb_files, "recover", fake_recover)
-    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: calls.append("run"))
+    _fake_server(entry, monkeypatch, lambda: calls.append("run"), lambda: calls.append("bind"))
     monkeypatch.setattr(entry, "schedule_browser_open", lambda _port: False)
     assert entry.serve() == 0
-    assert calls == ["upgrade", "recover", "run"]
+    assert calls == ["bind", "upgrade", "recover", "run"]
 
 
 def test_recover_failures_are_reported_to_stderr_and_do_not_block_startup(
@@ -88,7 +105,7 @@ def test_recover_failures_are_reported_to_stderr_and_do_not_block_startup(
     ran: list[str] = []
     monkeypatch.setattr(entry, "upgrade_database_if_present", lambda: None)
     monkeypatch.setattr(kb_files, "recover", boom)
-    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: ran.append("run"))
+    _fake_server(entry, monkeypatch, lambda: ran.append("run"))
     monkeypatch.setattr(entry, "schedule_browser_open", lambda _port: False)
     assert entry.serve() == 0
     assert ran == ["run"]
@@ -109,7 +126,7 @@ def test_reported_recover_problems_are_printed_to_stderr(
 def test_unrecognized_mode_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
     entry = _load_entrypoint()
     monkeypatch.setattr(settings, "MODE", "servr")
-    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: pytest.fail("must not start"))
+    _fake_server(entry, monkeypatch, lambda: pytest.fail("must not start"), lambda: pytest.fail("must not bind"))
     assert entry.serve() == 2
 
 
@@ -120,7 +137,7 @@ def test_server_mode_without_a_mount_exits_2(
     entry = _load_entrypoint()
     monkeypatch.setattr(settings, "MODE", "server")
     monkeypatch.setenv(DATA_DIR_ENV, str(tmp_path))
-    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: pytest.fail("must not start"))
+    _fake_server(entry, monkeypatch, lambda: pytest.fail("must not start"), lambda: pytest.fail("must not bind"))
     assert entry.serve() == 2
     assert NOT_A_MOUNT_MARKER in capsys.readouterr().out
 
@@ -154,10 +171,10 @@ def test_serve_orders_upgrade_override_kb_recover_vector_recover_then_run(monkey
     monkeypatch.setattr(kb_files, "recover", recording("kb_files.recover", []))
     monkeypatch.setattr(settings_service, "load_kb_dir_override", recording("load_override"))
     monkeypatch.setattr(vector_store, "recover", recording("vector_store.recover", []))
-    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: calls.append("run"))
+    _fake_server(entry, monkeypatch, lambda: calls.append("run"), lambda: calls.append("bind"))
     monkeypatch.setattr(entry, "schedule_browser_open", lambda _port: False)
     assert entry.serve() == 0
-    assert calls == ["upgrade", "load_override", "kb_files.recover", "vector_store.recover", "run"]
+    assert calls == ["bind", "upgrade", "load_override", "kb_files.recover", "vector_store.recover", "run"]
 
 
 def test_a_failing_vector_recover_does_not_block_startup(
@@ -172,7 +189,7 @@ def test_a_failing_vector_recover_does_not_block_startup(
     ran: list[str] = []
     monkeypatch.setattr(entry, "upgrade_database_if_present", lambda: None)
     monkeypatch.setattr(vector_store, "recover", boom)
-    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: ran.append("run"))
+    _fake_server(entry, monkeypatch, lambda: ran.append("run"))
     monkeypatch.setattr(entry, "schedule_browser_open", lambda _port: False)
     assert entry.serve() == 0
     assert ran == ["run"]
@@ -191,7 +208,7 @@ def test_a_failing_override_load_does_not_block_startup(
     ran: list[str] = []
     monkeypatch.setattr(entry, "upgrade_database_if_present", lambda: None)
     monkeypatch.setattr(settings_service, "load_kb_dir_override", boom)
-    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: ran.append("run"))
+    _fake_server(entry, monkeypatch, lambda: ran.append("run"))
     monkeypatch.setattr(entry, "schedule_browser_open", lambda _port: False)
     assert entry.serve() == 0
     assert ran == ["run"]
@@ -223,7 +240,7 @@ def test_self_test_names_the_failing_dpapi_step(
 
 def test_self_test_does_not_start_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
     entry = _load_entrypoint()
-    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **k: pytest.fail("must not start"))
+    _fake_server(entry, monkeypatch, lambda: pytest.fail("must not start"), lambda: pytest.fail("must not bind"))
     assert entry.main(["--self-test"]) == 0
 
 

@@ -34,8 +34,10 @@ from app.models import (  # noqa: E402
     LlmUsage,
     Segment,
 )
+from app.services.components import installer  # noqa: E402
 from app.services.index import jobs, state  # noqa: E402
 from app.services.library import kb_location  # noqa: E402
+from app.services.ocr import service as ocr_service  # noqa: E402
 from app.services.qa import ask as ask_service  # noqa: E402
 from app.version import DATA_DIR_ENV  # noqa: E402
 from tests.fakes.fake_transport import FakeTransport  # noqa: E402
@@ -82,12 +84,14 @@ def forbid_real_gemini(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def isolate_runtime_state(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[None]:
-    """行程內狀態不跨測試:索引工作、向量快取、設定頁的知識庫位置覆寫。
+    """行程內狀態不跨測試:索引工作、向量快取、設定頁的知識庫位置覆寫、元件工作與子行程。
 
     匯入、移動等路徑成功後會 `jobs.kick(...)` 在背景算向量;一般測試不該被背景工作打擾,所以預設把 `kick`
     換成什麼都不做。要驗索引工作本身的測試請求 `real_index_jobs` 這個 fixture(不換)。
     """
     jobs.reset()
+    installer.reset()
+    ocr_service.reset()
     state.reset_caches()
     ask_service.reset_caches()
     kb_location.set_override(None)
@@ -95,6 +99,8 @@ def isolate_runtime_state(
         monkeypatch.setattr(jobs, "kick", lambda item_ids: None)
     yield
     jobs.reset()
+    installer.reset()
+    ocr_service.reset()
     state.reset_caches()
     ask_service.reset_caches()
     kb_location.set_override(None)

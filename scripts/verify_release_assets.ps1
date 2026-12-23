@@ -12,8 +12,13 @@
     <AppExe>-v<Version>-linux-amd64-image.tar.gz
     <AppExe>-v<Version>-linux-amd64-image.tar.gz.sha256   (sha256sum format: "<hash>  <file name>")
 
+  Expected files for -OcrVersion <N> (the separate OCR component release; no -Version, no -IncludeImage):
+    pkb-ocr-v<N>-windows-x64.zip
+    pkb-ocr-v<N>-windows-x64.zip.sha256   (same format)
+
   Checks, in this order: the directory exists; no expected file is missing; no unexpected file is present;
-  no file is empty; with -IncludeImage the hash in the .sha256 file equals the real SHA-256 of the tarball.
+  no file is empty; with -IncludeImage or -OcrVersion the hash in the .sha256 file equals the real SHA-256
+  of the tarball or zip.
   Every problem is listed before the script stops.
 
   Exit codes (the message always starts with a tag that names the failing check):
@@ -21,7 +26,7 @@
     2   [ASSET-USAGE]       bad arguments or the directory does not exist
     20  [ASSET-MISSING]     an expected file is missing
     21  [ASSET-UNEXPECTED]  a file that is not in the expected set is present
-    22  [ASSET-HASH]        the .sha256 file does not match the tarball
+    22  [ASSET-HASH]        the .sha256 file does not match the tarball or zip
     23  [ASSET-EMPTY]       a file has zero bytes, or the .sha256 file is malformed
     30  [ASSET-ERROR]       unexpected error in this script
 
@@ -31,12 +36,15 @@
   Release version without the leading v.
 .PARAMETER IncludeImage
   The release also carries the container image tarball and its .sha256 file.
+.PARAMETER OcrVersion
+  Component version (positive integer) of an OCR component release.
 #>
 [CmdletBinding()]
 param(
     [string]$Dir = "",
     [string]$Version = "",
-    [switch]$IncludeImage
+    [switch]$IncludeImage,
+    [string]$OcrVersion = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -62,14 +70,31 @@ function Get-ExpectedNames([string]$ExeName, [string]$Ver, [bool]$WithImage) {
 }
 
 function Invoke-Verify {
-    if ($Dir -eq "" -or $Version -eq "") {
+    $ocr = $OcrVersion -ne ""
+    if ($ocr) {
+        if ($Dir -eq "" -or $Version -ne "" -or $IncludeImage) {
+            throw (New-AssetError 2 "[ASSET-USAGE] -OcrVersion needs -Dir and excludes -Version and -IncludeImage")
+        }
+        if ($OcrVersion -notmatch '^[1-9][0-9]*\z') {
+            throw (New-AssetError 2 "[ASSET-USAGE] -OcrVersion must be a positive integer: $OcrVersion")
+        }
+    } elseif ($Dir -eq "" -or $Version -eq "") {
         throw (New-AssetError 2 "[ASSET-USAGE] -Dir and -Version are required")
     }
     if (-not (Test-Path -LiteralPath $Dir -PathType Container)) {
         throw (New-AssetError 2 "[ASSET-USAGE] directory not found: $Dir")
     }
     $ver = $Version.Trim().TrimStart('v')
-    $expected = @(Get-ExpectedNames $AppExe $ver ([bool]$IncludeImage))
+    $hashed = ""  # the file that has a .sha256 next to it
+    $hashedKind = "image tarball"
+    if ($ocr) {
+        $hashed = "pkb-ocr-v$OcrVersion-windows-x64.zip"
+        $hashedKind = "component zip"
+        $expected = @($hashed, "$hashed.sha256")
+    } else {
+        $expected = @(Get-ExpectedNames $AppExe $ver ([bool]$IncludeImage))
+        if ($IncludeImage) { $hashed = "$AppExe-v$ver-linux-amd64-image.tar.gz" }
+    }
     $files = @(Get-ChildItem -LiteralPath $Dir -File | Sort-Object Name)
 
     Write-Host "Files that would be uploaded:"
@@ -92,10 +117,9 @@ function Invoke-Verify {
         }
     }
 
-    if ($IncludeImage) {
-        $imageName = "$AppExe-v$ver-linux-amd64-image.tar.gz"
-        $imagePath = Join-Path $Dir $imageName
-        $shaPath = Join-Path $Dir ($imageName + ".sha256")
+    if ($hashed -ne "") {
+        $hashedPath = Join-Path $Dir $hashed
+        $shaPath = Join-Path $Dir ($hashed + ".sha256")
         $firstLine = (Get-Content -LiteralPath $shaPath -TotalCount 1)
         $recorded = ""
         if ($firstLine) { $recorded = (([string]$firstLine).Trim() -split '\s+')[0].ToLowerInvariant() }
@@ -103,12 +127,12 @@ function Invoke-Verify {
             Write-Host "[ASSET-EMPTY] the .sha256 file does not start with a 64-character hex hash"
             return 23
         }
-        $computed = (Get-FileHash -LiteralPath $imagePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $computed = (Get-FileHash -LiteralPath $hashedPath -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($recorded -ne $computed) {
-            Write-Host "[ASSET-HASH] the .sha256 file says $recorded but the tarball is $computed"
+            Write-Host "[ASSET-HASH] the .sha256 file says $recorded but the $hashedKind is $computed"
             return 22
         }
-        Write-Host "[ASSET-HASH] ok: image tarball matches its .sha256 file"
+        Write-Host "[ASSET-HASH] ok: $hashedKind matches its .sha256 file"
     }
     Write-Host ("[ASSET-OK] " + $expected.Count + " expected file(s) present, nothing else")
     return 0

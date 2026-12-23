@@ -6,12 +6,14 @@ Vue 3 + Vite + Pinia 前端、FastAPI + uv 後端的個人專案。單機 Window
 
 - `frontend/`:`src/services/` 是唯一與後端說話的一層;`src/utils/` 只放純函式、MUST NOT import services;`tests/unit/` 平鋪。
 - `backend/`:`app/routers/` 只做 HTTP、`app/services/` 不碰 HTTP(判準:能不能在沒有 request 物件時呼叫它);`alembic/versions/` 是 migration。
+- `ocr-component/`:選用元件 `pkb-ocr.exe`(PDF 文字辨識)的獨立 uv 專案,有自己的鎖檔,不混入 `backend/` 的環境;以 `ocr-v<整數>` tag 單獨發佈(`.github/workflows/release-ocr.yml`)。
 - 版號的單一來源是 git tag:打包與映像建置時寫進 `backend/_version.txt`,程式只讀它(`app/version.py`)。
 
 ## 指令
 
 - 後端(在 `backend/`):`uv sync`、`uv run pytest -n auto`(單檔 MUST NOT 加 `-n`)、`uv run ruff check .`、`uv run mypy .`、`uv run python __main__.py`。
 - 前端(在 `frontend/`):`npm ci`、`npm run test:unit:all`、`npm run type-check`、`npm run build`、`npm run dev`(proxy 到後端的預設埠)。
+- 元件(在 `ocr-component/`):`uv sync`、`uv run pytest`、`uv run ruff check .`、`uv run mypy .`、`uv run python tools/build.py`(建置 zip)。
 - 根目錄 `start.bat` / `stop.bat` 是給使用者雙擊試用的測試環境(後端埠 = 骨架預設埠、前端埠 = 後端埠 + 1);agent 自己的驗證走自動化測試,MUST NOT 以「請使用者跑 start.bat 看看」代替;agent 執行它時設 `PKB_NO_BROWSER=1`(不開瀏覽器、不 `pause`)。
 - 環境變數前綴與鍵名見 `backend/.env.example`;真正的 `.env` 帶金鑰,MUST NOT 進版控。
 

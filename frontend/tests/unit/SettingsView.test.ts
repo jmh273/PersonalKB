@@ -308,8 +308,8 @@ describe('SettingsView 頁首(app-shell)', () => {
   })
 })
 
-const TAB_IDS = ['categories', 'ai', 'usage', 'kb'] as const
-const TAB_LABELS = ['分類', 'AI 服務', '用量', '知識庫']
+const TAB_IDS = ['categories', 'ai', 'usage', 'kb', 'components'] as const
+const TAB_LABELS = ['分類', 'AI 服務', '用量', '知識庫', '元件']
 const sel = (id: string) => `[data-testid="${id}"]`
 
 describe('SettingsView 頁籤(settings-tabs)', () => {
@@ -403,13 +403,13 @@ describe('SettingsView 頁籤(settings-tabs)', () => {
     const w = await mountView({ attach: true })
     try {
       const tabIndexes = () => TAB_IDS.map((id) => w.get(sel(`tab-${id}`)).attributes('tabindex'))
-      expect(tabIndexes()).toEqual(['0', '-1', '-1', '-1'])
+      expect(tabIndexes()).toEqual(['0', '-1', '-1', '-1', '-1'])
 
       await w.get(sel('tab-categories')).trigger('keydown', { key: 'ArrowRight' })
       await flushPromises()
       expect(router.currentRoute.value.query.tab).toBe('ai')
       expect(document.activeElement).toBe(w.get(sel('tab-ai')).element)
-      expect(tabIndexes()).toEqual(['-1', '0', '-1', '-1'])
+      expect(tabIndexes()).toEqual(['-1', '0', '-1', '-1', '-1'])
 
       await w.get(sel('tab-ai')).trigger('keydown', { key: 'ArrowLeft' })
       await flushPromises()
@@ -417,17 +417,17 @@ describe('SettingsView 頁籤(settings-tabs)', () => {
 
       await w.get(sel('tab-categories')).trigger('keydown', { key: 'ArrowLeft' })
       await flushPromises()
-      expect(router.currentRoute.value.query.tab).toBe('kb')
-      expect(document.activeElement).toBe(w.get(sel('tab-kb')).element)
+      expect(router.currentRoute.value.query.tab).toBe('components')
+      expect(document.activeElement).toBe(w.get(sel('tab-components')).element)
 
-      await w.get(sel('tab-kb')).trigger('keydown', { key: 'ArrowRight' })
+      await w.get(sel('tab-components')).trigger('keydown', { key: 'ArrowRight' })
       await flushPromises()
       expect(router.currentRoute.value.query.tab).toBe('categories')
 
       await w.get(sel('tab-categories')).trigger('keydown', { key: 'End' })
       await flushPromises()
-      expect(router.currentRoute.value.query.tab).toBe('kb')
-      await w.get(sel('tab-kb')).trigger('keydown', { key: 'Home' })
+      expect(router.currentRoute.value.query.tab).toBe('components')
+      await w.get(sel('tab-components')).trigger('keydown', { key: 'Home' })
       await flushPromises()
       expect(router.currentRoute.value.query.tab).toBe('categories')
     } finally {

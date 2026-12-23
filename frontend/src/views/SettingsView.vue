@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import CategoryManager from '../components/CategoryManager.vue'
+import ComponentsPanel from '../components/ComponentsPanel.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import {
   estimateIndex,
@@ -34,6 +35,7 @@ const TABS = [
   { id: 'ai', label: 'AI 服務' },
   { id: 'usage', label: '用量' },
   { id: 'kb', label: '知識庫' },
+  { id: 'components', label: '元件' },
 ] as const
 
 const route = useRoute()
@@ -436,6 +438,17 @@ function groupLabel(group: UsageGroup, byPurpose: boolean): string {
         </template>
       </section>
 
+    </div>
+
+    <div
+      id="panel-components"
+      role="tabpanel"
+      data-testid="panel-components"
+      aria-labelledby="tab-components"
+      tabindex="0"
+      v-show="active === 'components'"
+    >
+      <ComponentsPanel />
     </div>
 
     <ConfirmDialog

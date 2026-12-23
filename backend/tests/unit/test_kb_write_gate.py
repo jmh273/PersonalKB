@@ -19,9 +19,12 @@
 - `app/startup_checks.py`:資料目錄可寫探針(寫完即刪,不在知識庫)。
 - `app/services/index/vector_store.py`:`.index` 向量檔的唯一寫入點(整個資料夾換名的協定,與 kb_files 的角色檔協定不同;
   執行期檢查是「目的地必須在 `kb_root()/.index` 內」,範圍比 kb_files 更窄)。
+- `app/services/components/component_files.py`:選用元件三個資料夾(`ocr`、`ocr-work`、`ocr-old`)的唯一寫入點,
+  在執行期資料目錄、不在知識庫;執行期檢查是「目的地必須在這三個資料夾內」。
 
 錨點:守門先斷言白名單的 kb_files.py 被掃到、且其中找得到 `rename` 形狀與寫入模式的 `open`;
 再斷言 vector_store.py 被掃到、且找得到寫入模式的 `open` 與 `os.replace`;
+再斷言 component_files.py 被掃到、且找得到寫入模式的 `open`、`os.rename` 與 `shutil.rmtree`;
 找不到就失敗——證明掃描真的看得到寫檔呼叫,再判斷白名單外有沒有。
 
 模組別名:每個檔案先收集 `import os as X`、`import shutil as X` 的 X,一併當作 `os`、`shutil` 判定;
@@ -40,9 +43,11 @@ BACKEND = Path(__file__).resolve().parents[2]
 
 KB_FILES = "app/services/library/kb_files.py"
 VECTOR_STORE = "app/services/index/vector_store.py"
+COMPONENT_FILES = "app/services/components/component_files.py"
 ALLOWLIST: dict[str, str] = {
     KB_FILES: "知識庫唯一的寫入點",
     VECTOR_STORE: ".index 向量檔的唯一寫入點",
+    COMPONENT_FILES: "選用元件資料夾的唯一寫入點,寫執行期資料目錄",
     "app/db_snapshots.py": "資料庫快照,寫執行期資料目錄",
     "app/startup_checks.py": "資料目錄可寫探針,寫完即刪",
 }
@@ -191,6 +196,14 @@ def test_anchor_the_scan_sees_write_calls_in_vector_store() -> None:
     assert shapes, f"{VECTOR_STORE} 不存在或掃不到任何寫檔呼叫:掃描器沒有在看真的東西"
     assert any(shape.endswith("open(write mode)") for shape in shapes), f"{VECTOR_STORE} 找不到寫入模式的 open:{sorted(shapes)}"
     assert "os.replace" in shapes, f"{VECTOR_STORE} 找不到 os.replace:{sorted(shapes)}"
+
+
+def test_anchor_the_scan_sees_write_calls_in_component_files() -> None:
+    findings = [f for f in scan_backend() if f.file == COMPONENT_FILES]
+    shapes = {f.shape for f in findings}
+    assert shapes, f"{COMPONENT_FILES} 不存在或掃不到任何寫檔呼叫:掃描器沒有在看真的東西"
+    assert any(shape.endswith("open(write mode)") for shape in shapes), f"{COMPONENT_FILES} 找不到寫入模式的 open:{sorted(shapes)}"
+    assert "os.rename" in shapes and "shutil.rmtree" in shapes, f"{COMPONENT_FILES} 找不到 os.rename 或 rmtree:{sorted(shapes)}"
 
 
 def test_no_write_call_outside_the_allowlist() -> None:

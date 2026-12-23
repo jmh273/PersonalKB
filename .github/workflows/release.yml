@@ -36,6 +36,13 @@ jobs:
           echo "Manual runs can only be dry runs. Publish by pushing a v<MAJOR>.<MINOR>.<PATCH> tag."
           exit 1
 
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # 主程式寫死的元件下載資訊是空的、假的或指到別處就不能發版。只用標準函式庫,不必裝相依。
+      - name: Check the component pin
+        run: python3 backend/tools/check_component_pin.py
+
       - name: Resolve release tag and version
         id: v
         env:
@@ -113,6 +120,18 @@ jobs:
           & ".\scripts\smoke_windows.ps1" -ExePath ".\dist\PersonalKB\PersonalKB.exe" -ExpectedVersion $version -Stage Server
           if ($LASTEXITCODE -ne 0) {
             throw "Packaged server smoke test failed with exit code $LASTEXITCODE"
+          }
+
+      # 元件:用建好的主程式從正式位置真的下載、驗雜湊、解壓、自測、移除;釘選值填錯在這裡才看得出來。
+      - name: Install the pinned component with the packaged app
+        shell: pwsh
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          $version = $env:TAG.TrimStart("v")
+          & ".\scripts\smoke_windows.ps1" -ExePath ".\dist\PersonalKB\PersonalKB.exe" -ExpectedVersion $version -Stage Component
+          if ($LASTEXITCODE -ne 0) {
+            throw "Packaged component installation failed with exit code $LASTEXITCODE"
           }
 
       - name: Upload Windows zip artifact

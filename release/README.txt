@@ -16,6 +16,18 @@
   程式會自動改用預設埠,不會因此開不起來。
 - 資料送往 Google:問答與建立索引時,程式會把錄音逐字稿的段落文字與你的問題送到 Google Gemini API(付費層,依 Google 條款不用於改進產品);若在 Google 帳戶啟用資料分享或 Contributor Tier,會改適用免費層條款(出處:ai.google.dev/gemini-api/terms,2026-12-10 查證)。
 
+選用元件
+--------
+PDF 文字辨識是另外下載的元件(pkb-ocr),用來辨識掃描 PDF 頁面上的文字。不需要的話不用安裝,
+其他功能不受影響。
+
+- 下載:到「設定」的「元件」頁籤按「下載」。程式只在你按下按鈕時下載,不會自己下載。
+- 手動安裝(電腦不能連外時):在別台電腦到 https://github.com/jmh273/PersonalKB/releases 的
+  ocr-v<N> 版本下載 pkb-ocr-v<N>-windows-x64.zip,把 zip 直接解壓到 PersonalKB.exe 所在的資料夾,
+  解壓後會是 ocr\pkb-ocr.exe。回到「元件」頁籤重新整理即可,不必重新啟動程式。
+- 更新主程式(update.bat)會保留已安裝的元件。
+- 移除:在「元件」頁籤按移除圖示;或先關閉程式,再刪除 ocr 資料夾。
+
 更新
 ----
 若要使用內建更新功能,請先安裝 GitHub CLI,並使用可存取此儲存庫的 GitHub 帳號執行一次 gh auth login,
@@ -29,7 +41,8 @@
 PersonalKB-<版號>-windows-x64.zip),在其中取版號最大的一筆;不會直接取儲存庫「最新」的 Release
 (最新的那一筆可能是手機端的)。
 
-更新程式只覆蓋應用程式本身的檔案,不會動到 .env、資料庫檔(含 -wal、-shm)與 db-snapshots 資料夾。
+更新程式只覆蓋應用程式本身的檔案,不會動到 .env、資料庫檔(含 -wal、-shm)、db-snapshots 資料夾與
+ocr 資料夾(選用元件)。
 
 更新失敗時看視窗最後的退出碼:
 - 3:查詢 Release 失敗(網路、或 gh / GH_TOKEN 登入問題,上一行會寫 HTTP 狀態);

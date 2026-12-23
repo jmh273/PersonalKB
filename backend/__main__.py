@@ -1,6 +1,9 @@
 import argparse
+import http.client
+import json
 import multiprocessing
 import os
+import socket
 import threading
 import time
 import urllib.error
@@ -11,6 +14,7 @@ from collections.abc import Callable, Sequence
 import uvicorn
 
 from app.config import settings
+from app.listen_socket import ListenError, open_listen_sockets
 from app.runtime_mode import InvalidModeError, Mode, parse_mode
 from app.version import VERSION
 
@@ -23,6 +27,8 @@ HOST = "127.0.0.1"
 DEFAULT_PORT = 8761
 MIN_PORT = 1
 MAX_PORT = 65535
+# 退出碼:2 = 設定不成立而拒絕啟動;3 = 取不到監聽埠。
+EXIT_NO_PORT = 3
 
 WILDCARD_HOSTS = frozenset({"0.0.0.0", "::", "[::]"})
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "[::1]", "localhost"})
@@ -102,8 +108,75 @@ def schedule_browser_open(port: int) -> bool:
     return True
 
 
+def identify_occupant(url: str) -> str:
+    """占著埠的是誰:`ours`(本程式)、`other`(別的程式)、`silent`(沒有回應,可能還在啟動)。"""
+    # 不走系統或環境的 Proxy:問的是本機的埠。
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(fullurl=url + "/api/v1/mode", timeout=1) as response:  # 關鍵字:不是開檔
+            data = json.loads(response.read(65536))
+    except urllib.error.HTTPError:
+        return "other"
+    except OSError:  # 要在 HTTPException 之前:RemoteDisconnected 兩者都是
+        return "silent"
+    except (ValueError, http.client.HTTPException):
+        return "other"
+    return "ours" if isinstance(data, dict) and {"mode", "version"} <= data.keys() else "other"
+
+
+def report_bind_failure(
+    mode: Mode,
+    host: str,
+    port: int,
+    error: ListenError,
+    *,
+    probe: Callable[[str], str] | None = None,
+    opener: Callable[[str], object] | None = None,
+    sleep: Callable[[float], object] = time.sleep,
+    attempts: int = 60,
+    delay: float = 0.5,
+) -> int:
+    """取不到埠:說明原因;桌面模式下若占用者是本程式,開啟既有的畫面(使用者再按兩下 exe 的情形)。
+
+    在主執行緒做完才返回:背景執行緒會隨行程一起消失。訊息一律英文 ASCII。
+    """
+    probe = probe or identify_occupant
+    opener = opener or webbrowser.open
+    print(f"Cannot listen on port {port}: {error}")
+    if mode is Mode.SERVER or os.environ.get(NO_BROWSER_ENV) or not error.in_use:
+        print("Close the program that is using the port, or set PKB_PORT to another port.")
+        return EXIT_NO_PORT
+    url = app_url(port, host)
+    print("Checking whether this app is already running...")
+    for attempt in range(attempts):
+        occupant = probe(url)
+        if occupant == "ours":
+            print("The app is already running; opening " + url)
+            opener(url)
+            return EXIT_NO_PORT
+        if occupant == "other":
+            print(f"Port {port} is used by another program; set PKB_PORT to another port.")
+            return EXIT_NO_PORT
+        if attempt < attempts - 1:
+            sleep(delay)
+    print(f"Port {port} is in use and nothing answers on it; try again later or set PKB_PORT.")
+    return EXIT_NO_PORT
+
+
+def run_server(sockets: list[socket.socket], host: str, port: int) -> int:
+    """在已經綁好的 socket 上執行伺服器(`uvicorn.run` 沒有 `sockets` 參數);補上它原本做的事。"""
+    server = uvicorn.Server(uvicorn.Config("app.main:app", host=host, port=port))
+    # 給 `sockets` 時 uvicorn 不印「running on」那一行。
+    print(f"Starting on {app_url(port, host)} (press CTRL+C to quit)", flush=True)
+    try:
+        server.run(sockets=sockets)
+    except KeyboardInterrupt:
+        pass
+    return 0 if server.started else 1
+
+
 def upgrade_database_if_present() -> None:
-    # 🔴 這一步 MUST 在 serve() 裡、uvicorn.run 之前:打包版沒有 alembic 命令列,不會有人替你跑。
+    # 🔴 這一步 MUST 在 serve() 裡、run_server 之前:打包版沒有 alembic 命令列,不會有人替你跑。
     # 冒煙腳本的「建立再讀回」專門抓這一步被跳過的 bundle。
     from app.db_migrations import upgrade_database
 
@@ -152,6 +225,21 @@ def recover_vector_store() -> None:
         print(f"[index recover] {problem}", file=sys.stderr)
 
 
+def recover_components() -> None:
+    """清掉上次下載或安裝留下的暫存、換位途中中斷時移回舊元件(design D7);失敗只印到 stderr,不中斷啟動。"""
+    import sys
+
+    from app.services.components import component_files
+
+    try:
+        problems = component_files.recover()
+    except Exception as exc:  # noqa: BLE001 - 元件是選用的,不因回復失敗而擋住啟動
+        print(f"[components recover] failed: {exc}", file=sys.stderr)
+        return
+    for problem in problems:
+        print(f"[components recover] {problem}", file=sys.stderr)
+
+
 def take_startup_snapshot() -> None:
     """server 模式:在資料庫升級**之前**留一份快照(同時是每次更新前的備份)。
 
@@ -181,7 +269,10 @@ def check_mode_prerequisites(mode: Mode) -> list[str]:
 
 
 def serve() -> int:
-    """解析執行模式、做啟動前檢查,然後啟動伺服器。退出碼 2 = 設定不成立而拒絕啟動。"""
+    """解析執行模式、做啟動前檢查、取得監聽埠,然後啟動伺服器。
+
+    退出碼 2 = 設定不成立而拒絕啟動;3 = 取不到監聽埠。
+    """
     # 🔴 無法辨識的模式拒絕啟動,不回落任何一個模式。
     try:
         mode = parse_mode(settings.MODE)
@@ -200,18 +291,26 @@ def serve() -> int:
         print("Warning: this app has no login; anyone who can reach " + host + " can read and write your data.")
 
     port = resolve_port()
-    if mode is Mode.SERVER:
-        take_startup_snapshot()
-    upgrade_database_if_present()
-    load_kb_dir_override()
-    recover_knowledge_base()
-    recover_vector_store()
-    # server 模式一律不開瀏覽器:伺服器上沒有人在看螢幕。
-    if mode is not Mode.SERVER:
-        schedule_browser_open(port)
-
-    uvicorn.run("app.main:app", host=host, port=port)
-    return 0
+    # 🔴 MUST 先取得埠再動任何資料(design D16):第二份程式不可清掉第一份正在用的暫存或搶著升級資料庫。
+    try:
+        sockets = open_listen_sockets(host, port)
+    except ListenError as exc:
+        return report_bind_failure(mode, host, port, exc)
+    try:
+        if mode is Mode.SERVER:
+            take_startup_snapshot()
+        upgrade_database_if_present()
+        load_kb_dir_override()
+        recover_knowledge_base()
+        recover_vector_store()
+        recover_components()
+        # server 模式一律不開瀏覽器:伺服器上沒有人在看螢幕。
+        if mode is not Mode.SERVER:
+            schedule_browser_open(port)
+        return run_server(sockets, host, port)
+    finally:
+        for sock in sockets:
+            sock.close()
 
 
 def _check_numpy() -> str:

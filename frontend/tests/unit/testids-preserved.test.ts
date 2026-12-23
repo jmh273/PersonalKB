@@ -165,6 +165,7 @@ const cases: Record<string, string[]> = {
       'models-save',
       'panel-ai',
       'panel-categories',
+      'panel-components',
       'panel-kb',
       'panel-usage',
       'price-add',
@@ -182,6 +183,22 @@ const cases: Record<string, string[]> = {
     ':data-testid="`price-remove-${i}`"',
     ':data-testid="`price-row-${i}`"',
     ':data-testid="`usage-${section}-${group.key}`"',
+  ],
+  // ocr-component:元件頁籤
+  'components/ComponentsPanel.vue': [
+    ...ids([
+      'components-error',
+      'component-action',
+      'component-cancel',
+      'component-error',
+      'component-installing',
+      'component-progress',
+      'component-reason',
+      'component-remove',
+      'component-size',
+      'component-version',
+    ]),
+    ':data-testid="`component-${item.id}`"',
   ],
   'views/PlayerView.vue': ids([
     'audio',
