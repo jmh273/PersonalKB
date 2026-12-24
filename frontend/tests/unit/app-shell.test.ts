@@ -261,3 +261,15 @@ describe('概念圖首頁樣式宣告(concept-graph-section)', () => {
   })
 })
 
+// import-source-picker 6.3:停用的一般按鈕要看得出來。盲區:只掃原始碼,不證明實際渲染。
+describe('停用按鈕樣式宣告', () => {
+  const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../src/App.vue'), 'utf8')
+
+  it('全站 button:disabled 變淡且游標不是手指;primary 的既有規則仍在', () => {
+    const body = (selector: RegExp): string => selector.exec(source)?.[1] ?? ''
+    for (const rule of [/^button:disabled\s*\{([^}]*)\}/m, /^button\.primary:disabled\s*\{([^}]*)\}/m]) {
+      expect(body(rule), String(rule)).toMatch(/opacity:\s*0\.5\s*;/)
+      expect(body(rule), String(rule)).toMatch(/cursor:\s*not-allowed\s*;/)
+    }
+  })
+})

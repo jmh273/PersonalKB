@@ -16,13 +16,23 @@ async function errorMessage(response: Response): Promise<string> {
   return `HTTP ${response.status}`
 }
 
+// 非 2xx:訊息同上,另帶狀態碼;連線本身失敗時丟的不是這個型別
+export class HttpError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
 async function call(path: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(API + path, {
     headers: { 'Content-Type': 'application/json' },
     ...init,
   })
   if (!response.ok) {
-    throw new Error(await errorMessage(response))
+    throw new HttpError(await errorMessage(response), response.status)
   }
   return response
 }

@@ -56,7 +56,7 @@ class TranscriptRead(BaseModel):
 
 
 class ScanRequest(BaseModel):
-    path: str
+    paths: list[str]
 
 
 class SourceGroup(BaseModel):
@@ -71,7 +71,7 @@ class SourceGroup(BaseModel):
 
 class ScanResponse(BaseModel):
     source_dir: str
-    preselect: str | None
+    preselect: list[str]
     groups: list[SourceGroup]
 
 

@@ -10,7 +10,7 @@ from app.services.library.source_scan import (
     compare,
     find_preselect,
     hash_file,
-    normalize_input,
+    normalize_inputs,
     scan_folder,
 )
 from tests.unit.vt_fixture import aligned_cues, make_group, srt_bytes, txt_bytes
@@ -97,19 +97,19 @@ def test_quoted_path_and_file_path_preselect(tmp_path: Path, kb: Path) -> None:
     src = tmp_path / "錄音 會議"
     make_group(src, "週會")
     make_group(src, "月會")
-    quoted = normalize_input(f'  "{src}"  ')
-    assert quoted.folder == src and quoted.filename is None
-    picked = normalize_input(str(src / "週會.polished.txt"))
-    assert picked.folder == src and picked.filename == "週會.polished.txt"
+    quoted = normalize_inputs([f'  "{src}"  '])
+    assert quoted.folder == src and quoted.filenames == []
+    picked = normalize_inputs([str(src / "週會.polished.txt")])
+    assert picked.folder == src and picked.filenames == ["週會.polished.txt"]
     groups = scan_folder(picked.folder, kb)
-    assert find_preselect(groups, picked.filename) == "週會"
-    assert find_preselect(groups, None) is None
-    assert find_preselect(groups, "不相干.txt") is None
+    assert find_preselect(groups, picked.filenames) == ["週會"]
+    assert find_preselect(groups, []) == []
+    assert find_preselect(groups, ["不相干.txt"]) == []
 
 
 def test_missing_path_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(SourceError, match="找不到"):
-        normalize_input(str(tmp_path / "nope"))
+        normalize_inputs([str(tmp_path / "nope")])
 
 
 def test_source_inside_or_containing_the_knowledge_base_is_rejected(tmp_path: Path) -> None:
@@ -194,3 +194,54 @@ def test_document_files_in_the_source_folder_belong_to_no_recording_group(tmp_pa
     (src / "報告.txt").write_bytes(txt_bytes(["甲"]))
     (src / "講義.pdf").write_bytes(b"%PDF-fixture")
     assert scan_folder(src, kb) == []
+
+
+def test_several_files_of_one_group_preselect_it_once(tmp_path: Path, kb: Path) -> None:
+    src = tmp_path / "src"
+    make_group(src, "週會", cues=aligned_cues(("甲",)))
+    make_group(src, "月會")
+    make_group(src, "訪談")
+    names = ["週會.audio.mp3", "週會.polished.srt", "週會.polished.txt"]
+    picked = normalize_inputs([str(src / name) for name in names])
+    assert (picked.folder, picked.filenames) == (src, names)
+    assert find_preselect(scan_folder(src, kb), picked.filenames) == ["週會"]
+
+
+def test_files_of_two_groups_preselect_both_in_the_given_order(tmp_path: Path, kb: Path) -> None:
+    src = tmp_path / "src"
+    make_group(src, "a")
+    make_group(src, "b")
+    groups = scan_folder(src, kb)
+    assert find_preselect(groups, ["b.polished.txt", "不相干.txt", "a.audio.mp3"]) == ["b", "a"]
+
+
+def test_parent_folders_are_compared_resolved_and_without_case(tmp_path: Path) -> None:
+    src = tmp_path / "Src"
+    src.mkdir()
+    (src / "a.pdf").write_bytes(b"x")
+    (src / "b.pdf").write_bytes(b"y")
+    second = str(tmp_path / "Src" / "." / "b.pdf")
+    if os.path.isdir(tmp_path / "SRC"):  # 不分大小寫的檔案系統
+        second = str(tmp_path / "SRC" / "b.pdf")
+    assert normalize_inputs([str(src / "a.pdf"), second]).filenames == ["a.pdf", "b.pdf"]
+
+
+def test_a_selection_that_cannot_be_used_is_rejected(tmp_path: Path) -> None:
+    for folder in ("甲", "乙"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "a.pdf").write_bytes(b"x")
+    first, second = str(tmp_path / "甲" / "a.pdf"), str(tmp_path / "乙" / "a.pdf")
+    cases = [
+        ([], "請填入來源資料夾或檔案的路徑"),
+        ([""], "請填入來源資料夾或檔案的路徑"),
+        ([first, '  ""  '], "請填入來源資料夾或檔案的路徑"),
+        ([first, second], "一次只能選同一個資料夾裡的檔案"),
+        ([str(tmp_path / "甲"), first], "一次只能選一個資料夾"),
+        ([str(tmp_path / "甲"), str(tmp_path / "乙")], "一次只能選一個資料夾"),
+        ([first, str(tmp_path / "甲" / "gone.pdf")], "找不到路徑:"),
+    ]
+    for paths, reason in cases:
+        with pytest.raises(SourceError) as info:
+            normalize_inputs(paths)
+        assert str(info.value).startswith(reason), paths
+

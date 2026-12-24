@@ -68,7 +68,7 @@ async def test_without_a_component_nothing_is_started_or_connected(
     monkeypatch.setattr(subprocess, "Popen", record)
     monkeypatch.setattr(socket.socket, "connect", record)
     monkeypatch.setattr(socket, "getaddrinfo", record)
-    assert service.availability() == service.Availability(False, "not_installed", "尚未提供下載")
+    assert service.availability() == service.Availability(False, "not_installed", "尚未提供下載", "install")
     with pytest.raises(service.OcrUnavailableError) as caught:
         await service.recognize(b"img")
     assert caught.value.code == "not_installed"

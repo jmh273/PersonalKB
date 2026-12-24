@@ -53,7 +53,7 @@ export interface SourceGroup {
 
 export interface ScanResult {
   source_dir: string
-  preselect: string | null
+  preselect: string[]
   groups: SourceGroup[]
 }
 
@@ -126,8 +126,9 @@ export function getTranscript(id: number): Promise<Transcript> {
   return request<Transcript>(`/items/${id}/transcript`)
 }
 
-export function scanSource(path: string): Promise<ScanResult> {
-  return request<ScanResult>('/imports/scan', jsonBody('POST', { path }))
+// paths:一個資料夾,或同一資料夾的一個以上檔案
+export function scanSource(paths: string[]): Promise<ScanResult> {
+  return request<ScanResult>('/imports/scan', jsonBody('POST', { paths }))
 }
 
 export function importGroups(

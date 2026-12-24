@@ -47,6 +47,7 @@ class Availability:
     available: bool
     code: str | None = None
     reason: str | None = None
+    action: str | None = None  # 元件頁籤上可做的事(install、update),同 status.detect()
 
 
 _lock = threading.Lock()  # 持有者才能碰 _worker
@@ -68,7 +69,7 @@ def availability() -> Availability:
     current = status.detect()
     if current.state == "installed":
         return Availability(True)
-    return Availability(False, current.state, current.reason)
+    return Availability(False, current.state, current.reason, current.action)
 
 
 def is_busy() -> bool:

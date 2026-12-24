@@ -45,7 +45,7 @@ def sha(data: bytes) -> str:
 
 
 async def scan_docs(client: AsyncClient, path: Path | str) -> dict[str, dict[str, object]]:
-    response = await client.post(SCAN, json={"path": str(path)})
+    response = await client.post(SCAN, json={"paths": [str(path)]})
     assert response.status_code == 200, response.text
     return {row["name"]: row for row in response.json()["files"]}
 

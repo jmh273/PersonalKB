@@ -61,22 +61,37 @@ class GroupInfo:
 @dataclass
 class NormalizedInput:
     folder: Path
-    filename: str | None  # 貼的是檔案時,該檔檔名(用來預選那一組)
+    filenames: list[str]  # 指定的是檔案時,各檔檔名(用來預選);資料夾則為空
 
 
-def normalize_input(raw: str) -> NormalizedInput:
-    """去頭尾空白與成對雙引號;檔案 → 父資料夾加檔名;資料夾 → 資料夾。"""
+def clean_path(raw: str) -> str:
+    """去頭尾空白與成對雙引號。讀取端點與選擇視窗的起始位置共用。"""
     text = raw.strip()
     if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
         text = text[1:-1].strip()
-    if not text:
-        raise SourceError("請貼上來源資料夾或其中某個檔案的路徑")
-    path = Path(text)
-    if path.is_dir():
-        return NormalizedInput(path, None)
-    if path.is_file():
-        return NormalizedInput(path.parent, path.name)
-    raise SourceError(f"找不到路徑:{text}")
+    return text
+
+
+def normalize_inputs(paths: list[str]) -> NormalizedInput:
+    """一個資料夾,或同一個資料夾裡的一個以上檔案(import-source-picker D5)。"""
+    texts = [clean_path(raw) for raw in paths]
+    if not texts or not all(texts):
+        raise SourceError("請填入來源資料夾或檔案的路徑")
+    found = [Path(text) for text in texts]
+    folders = 0
+    for text, path in zip(texts, found, strict=True):
+        if path.is_dir():
+            folders += 1
+        elif not path.is_file():
+            raise SourceError(f"找不到路徑:{text}")
+    if folders:
+        if len(found) > 1:
+            raise SourceError("一次只能選一個資料夾")
+        return NormalizedInput(found[0], [])
+    parents = {os.path.realpath(path.parent).casefold() for path in found}
+    if len(parents) > 1:
+        raise SourceError("一次只能選同一個資料夾裡的檔案")
+    return NormalizedInput(found[0].parent, [path.name for path in found])
 
 
 def source_key(folder: Path, prefix: str) -> str:
@@ -227,15 +242,11 @@ def scan_folder(folder: Path, kb_root: Path) -> list[GroupInfo]:
     return groups
 
 
-def find_preselect(groups: list[GroupInfo], filename: str | None) -> str | None:
-    """貼的是檔案時,該檔所屬那一組的前綴;不屬於任何組 → None。"""
-    if filename is None:
-        return None
-    lowered = filename.casefold()
-    for group in groups:
-        if any(path.name.casefold() == lowered for path in group.files.values()):
-            return group.prefix
-    return None
+def find_preselect(groups: list[GroupInfo], filenames: list[str]) -> list[str]:
+    """指定的檔各自所屬那一組的前綴,依指定順序、同組只留一個;不屬於任何組的略過。"""
+    owner = {path.name.casefold(): group.prefix for group in groups for path in group.files.values()}
+    found = (owner.get(name.casefold()) for name in filenames)
+    return list(dict.fromkeys(prefix for prefix in found if prefix is not None))
 
 
 def hash_file(path: Path) -> tuple[int, str]:

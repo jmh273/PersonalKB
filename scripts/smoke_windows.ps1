@@ -17,6 +17,8 @@
                  endpoint, compare its version, check that GET /components/ reports the component as
                  not_installed (exit 15), then CREATE a category and READ IT BACK (by id and in the
                  list), and check that its folder exists under "<data dir>\KnowledgeBase".
+                 GET /source-picker/ must say the Windows file dialog is available (the smoke never sends PUT:
+                 that would open a dialog on the desktop). The two scan endpoints take {"paths": [...]}.
                  The health endpoint swallows database errors and still says "ok", so only the
                  create-and-read-back step can catch a bundle whose migrations never ran. The folder check
                  also proves that the default knowledge base location is writable in a frozen bundle.
@@ -69,7 +71,7 @@
     10  [SMOKE-VERSION]  --health-check exited with a non-zero code
     11  [SMOKE-VERSION]  version mismatch (health-check output or health endpoint)
     12  [SMOKE-START]    the server exited early or never became healthy
-    13  [SMOKE-DATA]     creating a category, reading it back, its folder, the settings write-and-read-back, the
+    13  [SMOKE-DATA]     the file dialog availability check, creating a category, reading it back, its folder, the settings write-and-read-back, the
                         document, concept graph or PDF scan/import/read-back, the scanned PDF without the component,
                         page links, or the conversation and speech route checks failed
     14  [SMOKE-SELFTEST] --self-test exited with a non-zero code or did not print "self-test ok"
@@ -361,7 +363,7 @@ function Import-SmokeScanPdf([string]$Base, [string]$DataDir, $CategoryId, [int]
     $path = Join-Path $dir $SmokeScanPdf
     Copy-Item -LiteralPath $source -Destination $path
     try {
-        $scan = Invoke-RestMethod -Uri ($Base + $ApiBase + "/imports/documents/scan") -Method Post -ContentType "application/json" -Body (@{ path = $path } | ConvertTo-Json -Compress) -TimeoutSec 20
+        $scan = Invoke-RestMethod -Uri ($Base + $ApiBase + "/imports/documents/scan") -Method Post -ContentType "application/json" -Body (@{ paths = @($path) } | ConvertTo-Json -Compress) -TimeoutSec 20
         $body = @{ source_dir = $scan.source_dir; names = @($SmokeScanPdf); category_id = $CategoryId } | ConvertTo-Json -Compress
         $imported = @(Invoke-RestMethod -Uri ($Base + $ApiBase + "/imports/documents/") -Method Post -ContentType "application/json" -Body $body -TimeoutSec 60)
         if ($imported.Count -ne 1 -or $imported[0].error -or $null -eq $imported[0].item_id) {
@@ -646,6 +648,13 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
         # A fresh data directory has no component; everything below runs without one.
         Assert-SmokeComponentState $base "not_installed"
 
+        # The Windows file dialog must be offered on this machine. GET only: PUT would open a real dialog.
+        $picker = Get-SmokeJson ($base + $ApiBase + "/source-picker/") 13 "[SMOKE-DATA]"
+        if ($picker.available -ne $true) {
+            throw (New-SmokeError 13 ("[SMOKE-DATA] GET /source-picker/ does not report the file dialog as available: " + ($picker | ConvertTo-Json -Compress)))
+        }
+        Write-Host "[SMOKE-DATA] ok: the file dialog is reported as available"
+
         # The health endpoint answers ok even when the database is unusable. Create, then read back.
         # NOTE: the trailing slash of the collection URL must stay: the packaged app mounts the SPA at /,
         # and a URL without the slash is taken by the static files before any redirect can happen.
@@ -706,7 +715,7 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
         $docPath = Join-Path $docDir $docName
         [System.IO.File]::WriteAllBytes($docPath, [System.Text.Encoding]::ASCII.GetBytes("alpha line`r`n`r`nbeta line`r`n"))
         try {
-            $docScan = Invoke-RestMethod -Uri ($base + $ApiBase + "/imports/documents/scan") -Method Post -ContentType "application/json" -Body (@{ path = $docPath } | ConvertTo-Json -Compress) -TimeoutSec 20
+            $docScan = Invoke-RestMethod -Uri ($base + $ApiBase + "/imports/documents/scan") -Method Post -ContentType "application/json" -Body (@{ paths = @($docPath) } | ConvertTo-Json -Compress) -TimeoutSec 20
             $docEntry = @($docScan.files | Where-Object { $_.name -eq $docName })
             if ($docEntry.Count -ne 1 -or $docEntry[0].status -ne "new") {
                 throw "the scan did not list $docName as new"
@@ -792,7 +801,7 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
         [System.IO.File]::WriteAllBytes($pdfPath, [Convert]::FromBase64String(($SmokePdfBase64 -replace "\s", "")))
         $pdfExpected = -join ($SmokePdfCodePoints | ForEach-Object { [string][char][int]$_ })
         try {
-            $pdfScan = Invoke-RestMethod -Uri ($base + $ApiBase + "/imports/documents/scan") -Method Post -ContentType "application/json" -Body (@{ path = $pdfPath } | ConvertTo-Json -Compress) -TimeoutSec 20
+            $pdfScan = Invoke-RestMethod -Uri ($base + $ApiBase + "/imports/documents/scan") -Method Post -ContentType "application/json" -Body (@{ paths = @($pdfPath) } | ConvertTo-Json -Compress) -TimeoutSec 20
             $pdfEntry = @($pdfScan.files | Where-Object { $_.name -eq $pdfName })
             if ($pdfEntry.Count -ne 1 -or $pdfEntry[0].status -ne "new") {
                 throw "the scan did not list $pdfName as new"
@@ -865,7 +874,7 @@ function Test-PackagedServer([string]$Exe, [string]$Version, [int]$TimeoutSecond
         $brokenPath = Join-Path $brokenDir $brokenName
         [System.IO.File]::WriteAllBytes($brokenPath, [System.Text.Encoding]::ASCII.GetBytes("gamma line`r`n"))
         try {
-            $brokenScan = Invoke-RestMethod -Uri ($base + $ApiBase + "/imports/documents/scan") -Method Post -ContentType "application/json" -Body (@{ path = $brokenPath } | ConvertTo-Json -Compress) -TimeoutSec 20
+            $brokenScan = Invoke-RestMethod -Uri ($base + $ApiBase + "/imports/documents/scan") -Method Post -ContentType "application/json" -Body (@{ paths = @($brokenPath) } | ConvertTo-Json -Compress) -TimeoutSec 20
             $brokenBody = @{ source_dir = $brokenScan.source_dir; names = @($brokenName); category_id = $created.id } | ConvertTo-Json -Compress
             $brokenImported = @(Invoke-RestMethod -Uri ($base + $ApiBase + "/imports/documents/") -Method Post -ContentType "application/json" -Body $brokenBody -TimeoutSec 30)
             if ($brokenImported.Count -ne 1 -or $brokenImported[0].error -or $null -eq $brokenImported[0].item_id) {

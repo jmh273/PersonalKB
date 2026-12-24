@@ -8,7 +8,7 @@ DocTypeName = Literal["pdf", "docx", "txt", "md"]
 
 
 class DocScanRequest(BaseModel):
-    path: str
+    paths: list[str]
 
 
 class DocSourceFile(BaseModel):
@@ -21,7 +21,7 @@ class DocSourceFile(BaseModel):
 
 class DocScanResponse(BaseModel):
     source_dir: str
-    preselect: str | None
+    preselect: list[str]
     files: list[DocSourceFile]
 
 
@@ -31,12 +31,22 @@ class DocImportRequest(BaseModel):
     category_id: int
 
 
+class RecognitionNeed(BaseModel):
+    """有待辨識的頁而元件不能用;`component`、`action` 與 ComponentRead 的 `state`、`action` 同值。"""
+
+    pages: list[int]
+    whole: bool  # 每一頁都待辨識
+    component: Literal["not_installed", "incompatible", "broken", "unsupported"]
+    action: Literal["install", "update"] | None
+
+
 class DocImportResult(BaseModel):
     name: str
     item_id: int | None
     title: str | None
     error: str | None
     warning: str | None
+    needs_recognition: RecognitionNeed | None
 
 
 class DocLine(BaseModel):

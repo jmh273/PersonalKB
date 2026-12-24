@@ -26,7 +26,7 @@ async def _category(client: AsyncClient, name: str) -> int:
 
 
 async def _scan(client: AsyncClient, folder: Path) -> dict[str, dict[str, object]]:
-    response = await client.post(SCAN, json={"path": str(folder)})
+    response = await client.post(SCAN, json={"paths": [str(folder)]})
     assert response.status_code == 200, response.text
     return {group["prefix"]: group for group in response.json()["groups"]}
 
@@ -184,7 +184,7 @@ async def test_rescan_after_import_shows_imported(client: AsyncClient, kb_dir: P
 
 async def test_scan_rejects_the_knowledge_base_itself(client: AsyncClient, kb_dir: Path) -> None:
     await _category(client, "self-會議")
-    response = await client.post(SCAN, json={"path": str(kb_dir / "self-會議")})
+    response = await client.post(SCAN, json={"paths": [str(kb_dir / "self-會議")]})
     assert response.status_code == 400
     assert "知識庫" in response.json()["detail"]
 
@@ -287,3 +287,39 @@ async def test_scan_tells_whether_a_group_without_mp3_has_a_polished_txt(
     assert groups["gtxt-只有字"]["has_polished_txt"] is True
     assert groups["gtxt-只有字幕"]["reason"] == "沒有 MP3"
     assert groups["gtxt-只有字幕"]["has_polished_txt"] is False
+
+
+async def test_scan_takes_several_files_and_preselects_each_group_once(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path
+) -> None:
+    src = tmp_path / "src"
+    make_group(src, "multi-甲")
+    make_group(src, "multi-乙")
+    paths = [str(src / name) for name in ("multi-甲.audio.mp3", "multi-甲.polished.txt")]
+    body = (await client.post(SCAN, json={"paths": paths})).json()
+    assert (body["source_dir"], body["preselect"]) == (str(src), ["multi-甲"])
+    assert [g["prefix"] for g in body["groups"]] == ["multi-乙", "multi-甲"]
+    both = (await client.post(SCAN, json={"paths": [*paths, str(src / "multi-乙.audio.mp3")]})).json()
+    assert both["preselect"] == ["multi-甲", "multi-乙"]
+    folder = (await client.post(SCAN, json={"paths": [str(src)]})).json()
+    assert folder["preselect"] == []
+
+
+@pytest.mark.parametrize("body", [{"path": "D:\\a"}, {"paths": "D:\\a"}, {}])
+async def test_scan_rejects_the_old_body(client: AsyncClient, body: dict[str, str]) -> None:
+    assert (await client.post(SCAN, json=body)).status_code == 422
+
+
+async def test_scan_rejects_an_unusable_selection_with_400(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path
+) -> None:
+    make_group(tmp_path / "一", "x")
+    make_group(tmp_path / "二", "y")
+    for paths, detail in (
+        ([], "請填入來源資料夾或檔案的路徑"),
+        ([str(tmp_path / "一" / "x.audio.mp3"), str(tmp_path / "二" / "y.audio.mp3")], "一次只能選同一個資料夾裡的檔案"),
+        ([str(tmp_path / "一"), str(tmp_path / "二")], "一次只能選一個資料夾"),
+    ):
+        response = await client.post(SCAN, json={"paths": paths})
+        assert (response.status_code, response.json()["detail"]) == (400, detail)
+

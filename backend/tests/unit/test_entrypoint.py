@@ -405,3 +405,24 @@ def test_the_spec_bundles_pdfium_and_both_licences(monkeypatch: pytest.MonkeyPat
     assert (copied["pypdfium2-5.16.0.dist-info"] / "licenses" / "BUILD_LICENSES" / "pdfium.txt").is_file()
     assert (copied["pillow-13.0.0.dist-info"] / "licenses" / "LICENSE").is_file()
     assert "pdfium.dll" in recorded["COLLECT"]["upx_exclude"]
+
+
+def test_self_test_reports_the_source_picker_step(capsys: pytest.CaptureFixture[str]) -> None:
+    entry = _load_entrypoint()
+    assert entry.main(["--self-test"]) == 0
+    assert "source picker ok" in capsys.readouterr().out
+
+
+def test_self_test_names_the_source_picker_step_when_the_dialog_cannot_be_created(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from app.services.source_picker import dialog
+
+    def boom() -> None:
+        raise dialog.DialogError("CoCreateInstance failed (HRESULT 0x80040154)")
+
+    monkeypatch.setattr(dialog, "check", boom)
+    entry = _load_entrypoint()
+    assert entry.main(["--self-test"]) == 1
+    out = capsys.readouterr().out
+    assert "FAILED at source picker" in out and "self-test ok" not in out

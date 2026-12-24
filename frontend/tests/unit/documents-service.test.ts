@@ -25,13 +25,13 @@ afterEach(() => {
 })
 
 describe('services/documents 路徑與方法', () => {
-  it('scanDocuments:POST /imports/documents/scan,本體 {path}', async () => {
-    const f = stubFetch(200, { source_dir: 'D:\\文件', preselect: null, files: [] })
-    await scanDocuments('D:\\文件')
+  it('scanDocuments:POST /imports/documents/scan,本體 {paths}', async () => {
+    const f = stubFetch(200, { source_dir: 'D:\\文件', preselect: [], files: [] })
+    await scanDocuments(['D:\\文件'])
     const [url, init] = call(f)
     expect(url).toBe('/api/v1/imports/documents/scan')
     expect(init.method).toBe('POST')
-    expect(JSON.parse(init.body as string)).toEqual({ path: 'D:\\文件' })
+    expect(JSON.parse(init.body as string)).toEqual({ paths: ['D:\\文件'] })
   })
 
   it('importDocuments:POST /imports/documents/(結尾斜線),本體含 source_dir、names、category_id', async () => {
@@ -64,7 +64,7 @@ describe('services/documents 路徑與方法', () => {
 describe('services/documents 錯誤', () => {
   it('400 的 detail 原句成為錯誤訊息', async () => {
     stubFetch(400, { detail: '不支援 .doc;目前支援 PDF、.docx、.txt、.md' })
-    await expect(scanDocuments('D:\\舊.doc')).rejects.toThrow(
+    await expect(scanDocuments(['D:\\舊.doc'])).rejects.toThrow(
       '不支援 .doc;目前支援 PDF、.docx、.txt、.md',
     )
   })

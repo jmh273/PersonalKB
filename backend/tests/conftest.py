@@ -40,6 +40,8 @@ from app.services.index import jobs, state  # noqa: E402
 from app.services.library import kb_location  # noqa: E402
 from app.services.ocr import service as ocr_service  # noqa: E402
 from app.services.qa import ask as ask_service  # noqa: E402
+from app.services.source_picker import dialog as picker_dialog  # noqa: E402
+from app.services.source_picker import service as picker_service  # noqa: E402
 from app.version import DATA_DIR_ENV  # noqa: E402
 from tests.fakes.fake_transport import FakeTransport  # noqa: E402
 
@@ -79,6 +81,22 @@ def forbid_real_gemini(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(GeminiTransport, "_new_client", refuse)
     yield
     set_gateway_override(None)
+
+
+@pytest.fixture(autouse=True)
+def forbid_real_file_dialog(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """🔴 守門「測試不開真視窗」(import-source-picker D8):開窗就立即失敗,不會跳在開發者的桌面上。
+
+    要驗服務的測試自己換上假對話框。
+    """
+
+    def refuse(spec: object) -> list[str]:
+        raise AssertionError("測試中不得開真的選擇視窗:請換上假對話框")
+
+    monkeypatch.setattr(picker_dialog, "run", refuse)
+    picker_service.reset()
+    yield
+    picker_service.reset()
 
 
 @pytest.fixture(autouse=True)

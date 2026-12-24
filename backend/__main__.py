@@ -166,7 +166,11 @@ def report_bind_failure(
 
 def run_server(sockets: list[socket.socket], host: str, port: int) -> int:
     """在已經綁好的 socket 上執行伺服器(`uvicorn.run` 沒有 `sockets` 參數);補上它原本做的事。"""
+    from app.services.source_picker import service as source_picker
+
     server = uvicorn.Server(uvicorn.Config("app.main:app", host=host, port=port))
+    # uvicorn 先等進行中的請求做完才跑收尾:等使用者選檔的那個請求要靠這支探針自己關掉視窗。
+    source_picker.set_exit_probe(lambda: server.should_exit)
     # 給 `sockets` 時 uvicorn 不印「running on」那一行。
     print(f"Starting on {app_url(port, host)} (press CTRL+C to quit)", flush=True)
     try:
@@ -393,11 +397,20 @@ def _check_docx() -> str:
     return "docx round trip ok"
 
 
+def _check_source_picker() -> str:
+    """打包版少了 ctypes 或系統的對話框元件開不起來時紅在這裡;只建立與設定物件,不開視窗。"""
+    from app.services.source_picker import dialog
+
+    dialog.check()
+    return "source picker ok"
+
+
 def self_test() -> int:
     """打包版自測:在建好的執行檔上跑,抓「原始碼模式與單元測試看不見」的原生庫缺陷。
 
     ① numpy float16 向量存取來回 ② Windows DPAPI 加解密來回 ③ Gemini SDK 可載入
-    ④ 內建中文 PDF 抽字(pdfminer,需要 CMap 資料檔)、無字型的自製 PDF 算繪一頁、比對像素(pdfium 與 Pillow 的原生庫) ⑤ python-docx 寫入再讀回(證明 lxml 與範本 default.docx 在凍結後都在)。
+    ④ 內建中文 PDF 抽字(pdfminer,需要 CMap 資料檔)、無字型的自製 PDF 算繪一頁、比對像素(pdfium 與 Pillow 的原生庫) ⑤ python-docx 寫入再讀回(證明 lxml 與範本 default.docx 在凍結後都在)
+    ⑥ 建立並設定 Windows 的選擇視窗物件(不開視窗)。
     不需要網路、不碰資料庫與知識庫。全過印 `self-test ok`、退出 0;任一失敗印原因、退出 1。
     """
     steps = (
@@ -407,6 +420,7 @@ def self_test() -> int:
         ("PDF", _check_pdf),
         ("PDF render", _check_pdf_render),
         ("docx", _check_docx),
+        ("source picker", _check_source_picker),
     )
     for name, step in steps:
         try:
@@ -424,7 +438,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 為每個「靜態分析看不見的相依」(字串 import、原生庫、執行期才決定的模組名)再加一個類似的
     # 自測旗標,在建好的執行檔上跑 —— 原始碼模式與單元測試永遠看不見那一類缺陷。
     parser.add_argument("--health-check", action="store_true")
-    # 打包版自測旗標(numpy、DPAPI、Gemini SDK、PDF 抽字與算繪、docx;design D16、D13):app.spec 要求「加了有原生庫的套件時加一個」。
+    # 打包版自測旗標(numpy、DPAPI、Gemini SDK、PDF 抽字與算繪、docx、選擇視窗;design D16、D13):app.spec 要求「加了有原生庫的套件時加一個」。
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
 

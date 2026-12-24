@@ -96,6 +96,8 @@ const cases: Record<string, string[]> = {
     'graph-view-link',
     'error',
   ]),
+  // import-source-picker D6:path-input、read-btn 自兩個匯入頁搬到這個共用元件(沒有消失)
+  'components/SourcePicker.vue': ids(['path-input', 'read-btn']),
   'views/ImportView.vue': [
     ...ids([
       'category-note',
@@ -106,8 +108,6 @@ const cases: Record<string, string[]> = {
       'group-update',
       'hint',
       'import-btn',
-      'path-input',
-      'read-btn',
       'result-error',
       'result-title',
       'status',
@@ -126,8 +126,6 @@ const cases: Record<string, string[]> = {
       'file-update',
       'hint',
       'import-btn',
-      'path-input',
-      'read-btn',
       'result-error',
       'result-warning',
       'status',

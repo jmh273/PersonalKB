@@ -13,6 +13,7 @@ from app.routers import (
     page_links,
     recognition,
     settings,
+    source_picker,
     speech,
     usage,
 )
@@ -28,6 +29,7 @@ api_router.include_router(items.router)
 api_router.include_router(recognition.router)
 api_router.include_router(page_links.router)
 api_router.include_router(settings.router)
+api_router.include_router(source_picker.router)
 api_router.include_router(usage.router)
 api_router.include_router(index.router)
 api_router.include_router(ask.router)

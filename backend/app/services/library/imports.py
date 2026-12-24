@@ -30,20 +30,30 @@ def _reason_of(exc: BaseException) -> str:
     return str(exc) or type(exc).__name__
 
 
-async def _load_scan(path_or_dir: str, *, from_user_input: bool) -> tuple[Path, str | None, list[GroupInfo]]:
-    root = kb_root()
+async def _scan_groups(folder: Path, root: Path) -> list[GroupInfo]:
     try:
-        if from_user_input:
-            normalized = source_scan.normalize_input(path_or_dir)
-            folder, filename = normalized.folder, normalized.filename
-        else:
-            folder, filename = Path(path_or_dir), None
-            if not folder.is_dir():
-                raise SourceError(f"找不到來源資料夾:{path_or_dir}")
-        groups = await asyncio.to_thread(source_scan.scan_folder, folder, root)
+        return await asyncio.to_thread(source_scan.scan_folder, folder, root)
     except SourceError as exc:
         raise InvalidInputError(str(exc)) from exc
-    return folder, filename, groups
+
+
+async def _load_scan(source_dir: str) -> tuple[Path, list[GroupInfo]]:
+    """匯入與更新用:來源是先前讀取過的資料夾。"""
+    root = kb_root()
+    folder = Path(source_dir)
+    if not folder.is_dir():
+        raise InvalidInputError(f"找不到來源資料夾:{source_dir}")
+    return folder, await _scan_groups(folder, root)
+
+
+async def _load_selection(paths: list[str]) -> tuple[Path, list[str], list[GroupInfo]]:
+    """讀取用:使用者指定的資料夾或檔案。"""
+    root = kb_root()
+    try:
+        selected = source_scan.normalize_inputs(paths)
+    except SourceError as exc:
+        raise InvalidInputError(str(exc)) from exc
+    return selected.folder, selected.filenames, await _scan_groups(selected.folder, root)
 
 
 async def _item_by_source_key(db: AsyncSession, key: str) -> Item | None:
@@ -54,9 +64,9 @@ def _stored(item: Item) -> dict[str, tuple[int, str]]:
     return {f.role: (f.size_bytes, f.sha256) for f in item.files}
 
 
-async def scan(db: AsyncSession, raw_path: str) -> ScanResponse:
+async def scan(db: AsyncSession, paths: list[str]) -> ScanResponse:
     """讀取來源資料夾:列出各組與狀態,並把已匯入各組的比對結果寫回 items.source_changed。"""
-    folder, filename, groups = await _load_scan(raw_path, from_user_input=True)
+    folder, filenames, groups = await _load_selection(paths)
     result: list[SourceGroup] = []
     for group in groups:
         item = await _item_by_source_key(db, source_scan.source_key(folder, group.prefix))
@@ -92,7 +102,7 @@ async def scan(db: AsyncSession, raw_path: str) -> ScanResponse:
     await db.commit()
     return ScanResponse(
         source_dir=str(folder),
-        preselect=source_scan.find_preselect(groups, filename),
+        preselect=source_scan.find_preselect(groups, filenames),
         groups=result,
     )
 
@@ -184,7 +194,7 @@ async def import_groups(
     category = await db.get(Category, category_id)
     if category is None:
         raise NotFoundError("找不到這個分類")
-    folder, _filename, groups = await _load_scan(source_dir, from_user_input=False)
+    folder, groups = await _load_scan(source_dir)
     by_prefix = {group.prefix.casefold(): group for group in groups}
     # rollback 會讓 ORM 物件過期;先取出純值,各組之間才不會碰到延遲載入。
     category_name = category.name
@@ -221,7 +231,7 @@ async def update_from_source(
         category = await db.get(Category, item.category_id)
         if category is None:
             raise NotFoundError("找不到這個項目的分類")
-        folder, _filename, groups = await _load_scan(item.source_dir, from_user_input=False)
+        folder, groups = await _load_scan(item.source_dir)
         group = next((g for g in groups if g.prefix.casefold() == item.source_prefix.casefold()), None)
         if group is None:
             raise ConflictError(f"來源資料夾裡已找不到「{item.source_prefix}」這一組")

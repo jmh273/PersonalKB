@@ -69,8 +69,8 @@ class FakeOcr:
         monkeypatch.setattr(ocr, "availability", lambda: self.state)
         monkeypatch.setattr(ocr, "recognize", self.recognize)
 
-    def uninstall(self, code: str = "not_installed") -> None:
-        self.state = ocr.Availability(False, code)
+    def uninstall(self, code: str = "not_installed", action: str | None = "install") -> None:
+        self.state = ocr.Availability(False, code, action=action)
 
     def install(self) -> None:
         self.state = ocr.Availability(True)

@@ -21,7 +21,7 @@ async def test_source_folder_is_unchanged_by_the_whole_flow(
     cat_a = await new_category(client, "ro-A")
     cat_b = await new_category(client, "ro-B")
 
-    scanned = await client.post("/api/v1/imports/scan", json={"path": str(src)})
+    scanned = await client.post("/api/v1/imports/scan", json={"paths": [str(src)]})
     assert scanned.status_code == 200
     imported = await client.post(
         "/api/v1/imports/", json={"source_dir": str(src), "prefixes": ["ro-週會"], "category_id": cat_a}
@@ -33,7 +33,7 @@ async def test_source_folder_is_unchanged_by_the_whole_flow(
     paths["polished_txt"].write_bytes(paths["polished_txt"].read_bytes().replace("好".encode(), "壞".encode()))
     baseline = snapshot_folder(src)
 
-    again = await client.post("/api/v1/imports/scan", json={"path": str(src)})
+    again = await client.post("/api/v1/imports/scan", json={"paths": [str(src)]})
     assert again.json()["groups"][0]["status"] == "source_updated"
     assert (await client.post(f"/api/v1/items/{item_id}/update-from-source")).status_code == 200
     assert (await client.patch(f"/api/v1/items/{item_id}", json={"category_id": cat_b})).status_code == 200

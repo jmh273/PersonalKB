@@ -236,7 +236,7 @@ async def test_scan_rejects_an_unsupported_single_file_with_400(
     client: AsyncClient, kb_dir: Path, tmp_path: Path
 ) -> None:
     write_doc(tmp_path / "src", "舊報告.doc", b"x")
-    response = await client.post("/api/v1/imports/documents/scan", json={"path": str(tmp_path / "src" / "舊報告.doc")})
+    response = await client.post("/api/v1/imports/documents/scan", json={"paths": [str(tmp_path / "src" / "舊報告.doc")]})
     assert response.status_code == 400
     assert response.json()["detail"] == "不支援 .doc;目前支援 PDF、.docx、.txt、.md"
 
@@ -370,7 +370,10 @@ async def test_pdf_with_every_page_garbled_imports_and_waits_for_recognition(
     fake.uninstall()
     write_doc(tmp_path / "src", "g.pdf", cjk_identity_pages_pdf([DEVANAGARI] * 2))
     result = (await import_docs(client, tmp_path / "src", ["g.pdf"], category))[0]
-    assert (result["error"], result["warning"]) == (None, "需要辨識元件")
+    assert (result["error"], result["warning"]) == (None, None)
+    assert result["needs_recognition"] == {
+        "pages": [1, 2], "whole": True, "component": "not_installed", "action": "install"
+    }
     item_id = int(str(result["item_id"]))
     assert [(r.source, r.status) for r in await rows(item_id)] == [("ocr", "pending")] * 2
 
@@ -406,20 +409,47 @@ async def test_pdf_encrypted_with_an_empty_user_password_imports(
 
 
 @pytest.mark.parametrize(
-    ("code", "noted"), [("not_installed", True), ("unsupported", True), ("maintenance", False), (None, False)]
+    ("code", "action", "noted"),
+    [
+        ("not_installed", "install", True),
+        ("incompatible", "update", True),  # 太舊
+        ("incompatible", None, True),  # 比程式新
+        ("broken", "install", True),
+        ("unsupported", "install", True),
+        ("maintenance", None, False),
+        (None, None, False),
+    ],
 )
 async def test_import_notes_the_pages_that_need_a_component(
-    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr, code: str | None, noted: bool
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr,
+    code: str | None, action: str | None, noted: bool,
 ) -> None:
-    category = await new_category(client, f"doc-混合-{code}")
+    category = await new_category(client, f"doc-混合-{code}-{action}")
     if code is not None:
-        fake.uninstall(code)
+        fake.uninstall(code, action)
     data = build_pdf([TextPage((GOOD,)), page_spec(2), TextPage((GOOD,)), page_spec(4)])
     write_doc(tmp_path / "src", "m.pdf", data)
     result = (await import_docs(client, tmp_path / "src", ["m.pdf"], category))[0]
     assert result["error"] is None
-    assert result["warning"] == ("第 2、4 頁需要辨識元件" if noted else None)
+    assert result["warning"] is None  # 元件的事不再寫進附註
+    expected = {"pages": [2, 4], "whole": False, "component": code, "action": action}
+    assert result["needs_recognition"] == (expected if noted else None)
     assert worker.current_item() is None or code is None
+
+
+async def test_the_adjusted_name_warning_stays_beside_the_component_note(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path, fake: FakeOcr
+) -> None:
+    category = await new_category(client, "doc-改名附註")
+    fake.uninstall()
+    write_doc(tmp_path / "src", "講義 .pdf", build_pdf([page_spec(1)]))
+    result = (await import_docs(client, tmp_path / "src", ["講義 .pdf"], category))[0]
+    assert result["error"] is None, result
+    assert result["title"] == "講義"
+    assert result["warning"] == "檔名已調整,原檔名為「講義 .pdf」"
+    assert result["needs_recognition"] == {
+        "pages": [1], "whole": True, "component": "not_installed", "action": "install"
+    }
 
 
 async def test_a_scanned_pdf_is_recognised_right_after_import(
@@ -672,3 +702,36 @@ async def test_a_failed_update_transaction_restores_the_file_and_the_pages(
     assert sha((kb_dir / "doc-交易" / "交易.pdf").read_bytes()) == sha(original)
     assert await snapshot() == before
     assert (await document(case.item_id)).file_sha256 == sha_before
+
+
+async def test_scan_takes_several_files(client: AsyncClient, kb_dir: Path, tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    for name in ("a.txt", "b.md", "c.txt"):
+        write_doc(src, name, f"內容 {name}".encode())
+    paths = [str(src / "b.md"), str(src / "a.txt")]
+    body = (await client.post("/api/v1/imports/documents/scan", json={"paths": paths})).json()
+    assert (body["source_dir"], body["preselect"]) == (str(src), ["b.md", "a.txt"])
+    assert [f["name"] for f in body["files"]] == ["a.txt", "b.md", "c.txt"]
+
+
+@pytest.mark.parametrize("body", [{"path": "D:\\a"}, {"paths": "D:\\a"}, {}])
+async def test_document_scan_rejects_the_old_body(client: AsyncClient, body: dict[str, str]) -> None:
+    assert (await client.post("/api/v1/imports/documents/scan", json=body)).status_code == 422
+
+
+async def test_document_scan_rejects_an_unusable_selection_with_400(
+    client: AsyncClient, kb_dir: Path, tmp_path: Path
+) -> None:
+    src = tmp_path / "src"
+    write_doc(src, "a.txt", b"a")
+    write_doc(src, "舊.doc", b"b")
+    write_doc(tmp_path / "other", "b.txt", b"c")
+    for paths, detail in (
+        ([], "請填入來源資料夾或檔案的路徑"),
+        ([str(src / "a.txt"), str(tmp_path / "other" / "b.txt")], "一次只能選同一個資料夾裡的檔案"),
+        ([str(src / "a.txt"), str(src)], "一次只能選一個資料夾"),
+        ([str(src / "a.txt"), str(src / "舊.doc")], "不支援 .doc;目前支援 PDF、.docx、.txt、.md"),
+    ):
+        response = await client.post("/api/v1/imports/documents/scan", json={"paths": paths})
+        assert (response.status_code, response.json()["detail"]) == (400, detail)
+

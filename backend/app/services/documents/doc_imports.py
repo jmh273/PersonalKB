@@ -16,11 +16,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Category, Item, ItemFile
-from app.schemas.documents import DocImportResult, DocScanResponse, DocSourceFile
+from app.schemas.documents import (
+    DocImportResult,
+    DocScanResponse,
+    DocSourceFile,
+    RecognitionNeed,
+)
 from app.services.documents import doc_names, doc_scan
 from app.services.documents.doc_scan import DocFile, ExistingDoc
 from app.services.documents.extract import extract_document
-from app.services.documents.extract_pdf import page_list
 from app.services.documents.model import DocType, ExtractError
 from app.services.documents.recognition import plan, relocate, store
 from app.services.library import kb_files, layout
@@ -59,17 +63,17 @@ async def _existing_documents(db: AsyncSession) -> list[ExistingDoc]:
     return existing
 
 
-async def _scan_folder(db: AsyncSession, raw_path: str) -> doc_scan.DocScan:
+async def _scan_folder(db: AsyncSession, paths: list[str]) -> doc_scan.DocScan:
     existing = await _existing_documents(db)
     try:
-        return await asyncio.to_thread(doc_scan.scan_documents, raw_path, kb_root(), existing)
+        return await asyncio.to_thread(doc_scan.scan_documents, paths, kb_root(), existing)
     except SourceError as exc:
         raise InvalidInputError(str(exc)) from exc
 
 
-async def scan(db: AsyncSession, raw_path: str) -> DocScanResponse:
+async def scan(db: AsyncSession, paths: list[str]) -> DocScanResponse:
     """讀取來源:列出支援的檔與狀態,並把已匯入各檔的比對結果寫回 items.source_changed。"""
-    result = await _scan_folder(db, raw_path)
+    result = await _scan_folder(db, paths)
     for file in result.files:
         if file.item_id is not None and file.status in ("imported", "source_updated"):
             item = await db.get(Item, file.item_id)
@@ -88,14 +92,20 @@ async def scan(db: AsyncSession, raw_path: str) -> DocScanResponse:
     )
 
 
-def _component_note(planned: plan.Plan) -> list[str]:
-    """元件不可用而有待辨識的頁:附註哪幾頁(整份都是就不列)。"""
+def _needs_recognition(planned: plan.Plan) -> RecognitionNeed | None:
+    """元件不可用而有待辨識的頁:哪幾頁、元件是什麼狀態;句子由前端組(import-source-picker D7)。"""
     pending = [p.pdf_page for p in planned.pages if p.status == "pending"]
     found = ocr.availability()
     if not pending or found.available or found.code == "maintenance":
-        return []
-    listed = "" if len(pending) == len(planned.pages) else page_list(pending)
-    return [f"{listed}需要辨識元件"]
+        return None
+    return RecognitionNeed.model_validate(
+        {
+            "pages": pending,
+            "whole": len(pending) == len(planned.pages),
+            "component": found.code,
+            "action": found.action,
+        }
+    )
 
 
 def _warning(notes: list[str], original_name: str, adjusted: bool) -> str | None:
@@ -140,8 +150,7 @@ async def _extract_notes(data: bytes, doc_type: DocType) -> tuple[list[str], pla
     """抽得出內容才能匯入或更新。PDF 做逐頁計畫(掃描與亂碼頁照常收);其他格式抽文字。"""
     try:
         if doc_type == "pdf":
-            planned = await plan.plan_pages(data)
-            return _component_note(planned), planned
+            return [], await plan.plan_pages(data)
         return (await asyncio.to_thread(extract_document, data, doc_type)).warnings, None
     except ExtractError as exc:
         raise ConflictError(exc.reason) from exc
@@ -171,6 +180,7 @@ async def _import_one(
     except OSError as exc:
         raise ConflictError(f"無法讀取檔案:{exc.strerror or exc}") from exc
     notes, planned = await _extract_notes(data, info.doc_type)
+    needs_recognition = None if planned is None else _needs_recognition(planned)
 
     duplicate = _duplicate_of(known, data)
     if duplicate is not None:
@@ -226,6 +236,7 @@ async def _import_one(
         title=item.title,
         error=None,
         warning=_warning(notes, info.name, adjusted),
+        needs_recognition=needs_recognition,
     )
 
 
@@ -238,7 +249,7 @@ async def import_documents(
         raise NotFoundError("找不到這個分類")
     if not Path(source_dir).is_dir():
         raise InvalidInputError(f"找不到來源資料夾:{source_dir}")
-    scanned = await _scan_folder(db, source_dir)
+    scanned = await _scan_folder(db, [source_dir])
     by_name = {f.name.casefold(): f for f in scanned.files}
     category_id_value = category.id
     known = await _existing_documents(db)  # 同批先匯入的檔會加進來,後面的檔才擋得到「內容重複」
@@ -257,7 +268,14 @@ async def import_documents(
             except Exception as exc:  # noqa: BLE001 - 每個檔獨立:一個失敗不影響其他檔
                 await db.rollback()
                 results.append(
-                    DocImportResult(name=name, item_id=None, title=None, error=_reason_of(exc), warning=None)
+                    DocImportResult(
+                        name=name,
+                        item_id=None,
+                        title=None,
+                        error=_reason_of(exc),
+                        warning=None,
+                        needs_recognition=None,
+                    )
                 )
     return results
 

@@ -86,11 +86,11 @@ describe('services/api 路徑與方法', () => {
   })
 
   it('scanSource 與 importGroups 以 POST 送契約欄位', async () => {
-    const f1 = stubFetch(200, { source_dir: 'D:\\a', preselect: null, groups: [] })
-    await scanSource('D:\\a')
+    const f1 = stubFetch(200, { source_dir: 'D:\\a', preselect: [], groups: [] })
+    await scanSource(['D:\\a', 'D:\\b'])
     expect(lastCall(f1)[0]).toBe('/api/v1/imports/scan')
     expect(lastCall(f1)[1].method).toBe('POST')
-    expect(lastCall(f1)[1].body).toBe('{"path":"D:\\\\a"}')
+    expect(lastCall(f1)[1].body).toBe('{"paths":["D:\\\\a","D:\\\\b"]}')
     const f2 = stubFetch(200, [])
     await importGroups('D:\\a', ['甲', '乙'], 2)
     expect(lastCall(f2)[0]).toBe('/api/v1/imports/')

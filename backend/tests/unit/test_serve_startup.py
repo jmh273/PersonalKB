@@ -132,6 +132,7 @@ def test_any_failure_after_binding_closes_the_sockets(
 class FakeServer:
     started = True
     interrupt = False
+    should_exit = False
     seen: list[Any] = []
 
     def __init__(self, config: Any) -> None:
@@ -162,6 +163,26 @@ def test_run_server(
     assert entry.run_server(sockets, "0.0.0.0", 8761) == code
     assert FakeServer.seen == ["app.main:app", "0.0.0.0", 8761, sockets]
     assert "http://127.0.0.1:8761" in capsys.readouterr().out
+
+
+def test_run_server_sets_the_exit_probe_of_the_source_picker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """選擇視窗開著時結束程式:探針要看得到 `server.should_exit`,否則結束流程卡在等使用者選檔。"""
+    from app.services.source_picker import service
+
+    entry = _entry()
+    servers: list[FakeServer] = []
+
+    class Recording(FakeServer):
+        def __init__(self, config: Any) -> None:
+            super().__init__(config)
+            servers.append(self)
+
+    monkeypatch.setattr(entry.uvicorn, "Server", Recording)
+    assert service._exit_probe() is False
+    entry.run_server([], "127.0.0.1", 8761)
+    assert service._exit_probe() is False
+    servers[0].should_exit = True
+    assert service._exit_probe() is True
 
 
 # --- 取不到埠:占用者是誰 ---

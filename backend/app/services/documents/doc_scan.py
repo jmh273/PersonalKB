@@ -57,7 +57,7 @@ class DocFile:
 @dataclass
 class DocScan:
     folder: Path
-    preselect: str | None
+    preselect: list[str]
     files: list[DocFile]
 
 
@@ -77,15 +77,17 @@ def _is_candidate(name: str) -> bool:
     return _extension(name) in SUPPORTED_EXTENSIONS
 
 
-def _resolve_input(raw: str) -> tuple[Path, str | None]:
-    normalized = source_scan.normalize_input(raw)
-    name = normalized.filename
-    if name is not None and not _is_candidate(name):
+def _resolve_input(paths: list[str]) -> tuple[Path, list[str]]:
+    """任一個指定的檔格式不支援就整個拒絕。"""
+    selected = source_scan.normalize_inputs(paths)
+    for name in selected.filenames:
+        if _is_candidate(name):
+            continue
         if name.startswith("~$"):
             raise SourceError("這是 Word 開檔時產生的暫存鎖定檔,不是文件")
         ext = _extension(name)
         raise SourceError(f"不支援 {ext or '這種檔案'};{UNSUPPORTED_HINT}")
-    return normalized.folder, name
+    return selected.folder, selected.filenames
 
 
 def _in_recording_group(name: str, lowered_names: set[str]) -> bool:
@@ -145,9 +147,9 @@ def _classify(
     return "new", None, None
 
 
-def scan_documents(raw_path: str, kb_root: Path, existing: list[ExistingDoc]) -> DocScan:
-    """貼上的路徑(檔案或資料夾)→ 該資料夾第一層的支援檔案與各自的狀態。路徑不能用 → SourceError。"""
-    folder, preselect_name = _resolve_input(raw_path)
+def scan_documents(paths: list[str], kb_root: Path, existing: list[ExistingDoc]) -> DocScan:
+    """指定的路徑(同一資料夾的檔案,或一個資料夾)→ 該資料夾第一層的支援檔案與各自的狀態。路徑不能用 → SourceError。"""
+    folder, preselect_names = _resolve_input(paths)
     source_scan.check_not_knowledge_base(folder, kb_root)
     try:
         entries = sorted(
@@ -190,7 +192,7 @@ def scan_documents(raw_path: str, kb_root: Path, existing: list[ExistingDoc]) ->
                 recorded_at_source=recorded_source,
             )
         )
-    preselect = None
-    if preselect_name is not None:
-        preselect = next((f.name for f in files if f.name.casefold() == preselect_name.casefold()), None)
+    listed = {f.name.casefold(): f.name for f in files}
+    found = (listed.get(name.casefold()) for name in preselect_names)
+    preselect = list(dict.fromkeys(name for name in found if name is not None))
     return DocScan(folder, preselect, files)

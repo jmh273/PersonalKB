@@ -194,6 +194,10 @@ a.button {
 button {
   cursor: pointer;
 }
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 button.primary {
   border-color: var(--accent);
   background: var(--accent);

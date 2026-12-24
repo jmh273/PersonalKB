@@ -12,7 +12,7 @@ export interface DocSourceFile {
 
 export interface DocScanResult {
   source_dir: string
-  preselect: string | null
+  preselect: string[]
   files: DocSourceFile[]
 }
 
@@ -22,6 +22,13 @@ export interface DocImportResult {
   title: string | null
   error: string | null
   warning: string | null
+  // 有待辨識的頁而元件不能用;沒有話要說時為 null
+  needs_recognition: {
+    pages: number[]
+    whole: boolean
+    component: 'not_installed' | 'incompatible' | 'broken' | 'unsupported'
+    action: 'install' | 'update' | null
+  } | null
 }
 
 export interface DocLine {
@@ -48,8 +55,8 @@ export interface DocumentRead {
 }
 
 // 🔴 集合路徑結尾帶斜線(同 api.ts 的理由)。
-export function scanDocuments(path: string): Promise<DocScanResult> {
-  return request<DocScanResult>('/imports/documents/scan', jsonBody('POST', { path }))
+export function scanDocuments(paths: string[]): Promise<DocScanResult> {
+  return request<DocScanResult>('/imports/documents/scan', jsonBody('POST', { paths }))
 }
 
 export function importDocuments(

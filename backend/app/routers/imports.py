@@ -20,7 +20,7 @@ _HANDLED = (LibraryError, KbFileError, KbLocationError)
 @router.post("/scan", response_model=ScanResponse)
 async def scan(payload: ScanRequest, db: AsyncSession = Depends(get_db)) -> ScanResponse:
     try:
-        return await service.scan(db, payload.path)
+        return await service.scan(db, payload.paths)
     except _HANDLED as exc:
         raise to_http(exc) from exc
 
