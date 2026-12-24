@@ -20,7 +20,11 @@ class ComponentPin:
     # tag、檔名、網址都由 component_version 推導,不是欄位,沒有地方可以填錯網址
 
 
-OCR_PIN: ComponentPin | None = None
+OCR_PIN: ComponentPin | None = ComponentPin(
+    component_version=1,
+    sha256="ff58eae170d56995e4c8bf164c6107b2bb856202b8b74870fb8b51f4a53dcbb4",
+    zip_bytes=93355949,
+)
 
 
 def release_tag(component_version: int) -> str:
